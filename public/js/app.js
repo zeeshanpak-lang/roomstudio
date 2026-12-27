@@ -512,6 +512,8 @@ app.addEventListener('input', (e) => {
 function refit() { const f = fitMessage(S.item?.wCm, S.haveCm), el = $('#fit'); if (!el) return; el.innerHTML = f ? `<p class="note ${f.ok && !f.tight ? 'good' : 'warn'}">${f.ok ? (f.tight ? `Very tight: only ${sizeSmall(f.spare)} to spare. Measure again before you buy.` : `It fits, with ${sizeSmall(f.spare)} to spare.`) : `Too wide by ${sizeSmall(-f.spare)}.`}</p>` : ''; }
 
 /* ---------- start ---------- */
+const badge = () => document.body.classList.toggle('badge', !!document.getElementById('nl-badge-frame'));
+new MutationObserver(badge).observe(document.documentElement, { childList: true, subtree: true }); badge();
 (async () => {
   try { history.replaceState({ step: 'home' }, ''); } catch { /* not allowed here */ }
   draw();

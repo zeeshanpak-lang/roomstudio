@@ -110,4 +110,6 @@ body:not(.app) main{flex:1;display:flex;flex-direction:column}
   #steps{gap:0}#steps button{padding:0 8px;font-size:15px}
 }
 @media(max-width:430px){.app .brand{font-size:0;gap:0}#steps button{padding:0 9px}}
+/* Netlify's free plan adds a badge at the bottom right. Keep our buttons clear of it. */
+.badge .side .go{padding-bottom:calc(66px + env(safe-area-inset-bottom,0px))}.badge .foot{padding-bottom:76px}
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}

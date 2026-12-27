@@ -1,6 +1,6 @@
 // Runs the whole app on your own computer: npm start, then open http://localhost:5180
 import http from 'node:http'; import { readFile } from 'node:fs/promises'; import { existsSync, readFileSync } from 'node:fs'; import { extname, join, normalize } from 'node:path'; import { fileURLToPath } from 'node:url';
-import { handle } from '../lib/api.mjs'; import { memoryStore } from '../lib/limits.mjs';
+import { handle } from '../lib/api.mjs'; import { aiFrom } from '../lib/settings.mjs'; import { memoryStore } from '../lib/limits.mjs';
 const root = join(fileURLToPath(new URL('.', import.meta.url)), '..'), pub = join(root, 'public');
 if (existsSync(join(root, '.env'))) for (const l of readFileSync(join(root, '.env'), 'utf8').split(/\r?\n/)) { const m = /^\s*([A-Z_]+)\s*=\s*(.*?)\s*$/.exec(l); if (m && m[2] && !process.env[m[1]]) process.env[m[1]] = m[2]; }
 const types = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.json': 'application/json', '.jpg': 'image/jpeg', '.png': 'image/png', '.svg': 'image/svg+xml' };
@@ -18,4 +18,4 @@ export const server = http.createServer(async (req, res) => {
   } catch (e) { res.writeHead(e.code === 'ENOENT' ? 404 : 500).end('Not found'); }
 });
 const port = +(process.env.PORT || 5180);
-server.listen(port, '127.0.0.1', () => console.log(`Room Studio is running. Open http://localhost:${port}\nAI pictures: ${process.env.GEMINI_API_KEY ? 'ON' : 'OFF (add GEMINI_API_KEY to the .env file)'}\nPress Ctrl+C to stop.`));
+server.listen(port, '127.0.0.1', () => console.log(`Room Studio is running. Open http://localhost:${port}\nAI pictures: ${aiFrom(process.env).on ? 'ON' : 'OFF (add GOOGLE_AI_KEY to the .env file)'}\nPress Ctrl+C to stop.`));
