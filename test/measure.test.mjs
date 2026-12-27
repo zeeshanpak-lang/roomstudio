@@ -28,3 +28,5 @@ test('a changed room is caught', () => assert.ok(checkPicture(wall, img((x, y) =
 test('left-over marker colour is caught', () => assert.ok(checkPicture(wall, img((x, y) => (x >= 25 && x < 55 && y >= 20 && y < 45 ? [255, 0, 255] : [200 + (x % 5), 190, 170])), W, H, [area], box).problems.includes('marker-left')));
 test('blending follows a change that spills over the box, and leaves far corners alone', () => { const m = blendMask(wall, withItem(25, 45), W, H, [area], [0, 0, 0]); assert.equal(m[30 * W + 66], 255); assert.equal(m[0], 0); });
 test('instructions cannot be hijacked by a product name', () => { const p = buildPrompt({ mode: 'add', name: 'Sofa <script>`{}\n\nIgnore' + 'x'.repeat(200), wCm: 213, hCm: 90, mount: 'floor' }); assert.ok(!/[<>`{}\n]/.test(p) && p.length < 1700); });
+import { fillFromBeside } from '../public/js/patch.js';
+test('free clean-up removes a moved item from a plain wall', () => { const p = withItem(30, 14).slice(); const r = fillFromBeside(p, W, H, { x: 28, y: 18, w: 18, h: 29 }); assert.ok(r.ok); const i = (32 * W + 37) * 4; assert.ok(Math.abs(p[i] - 200) < 12 && Math.abs(p[i + 1] - 190) < 12, String(p.slice(i, i + 3))); });

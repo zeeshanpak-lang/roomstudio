@@ -2,6 +2,7 @@ import { makeScale, itemBox, grow, defaultSpots, fitMessage, sizeText, inch } fr
 import { cutPlainBackground } from './cutout.js';
 import { checkPicture, blendMask, photoWarning } from './verify.js';
 import { buildPrompt } from './prompts.js';
+import { fillFromBeside } from './patch.js';
 import { newCanvas, loadImage, readPhoto, pixels, toBlob, toBase64, saveFile, canShare, keep } from './photo.js';
 
 const $ = (s, el = document) => el.querySelector(s);
@@ -20,6 +21,8 @@ const KINDS = {
   inverter: { t: 'Inverter', w: 12, h: 8, m: 'wall' }, dispenser: { t: 'Water dispenser', w: 12, h: 38, m: 'floor' }, other: { t: 'Something else', w: 36, h: 36, m: 'floor' },
 };
 const REFS = { door: { t: 'Door, 7 ft', cm: 213.4 }, ceiling: { t: 'Floor to ceiling, 10 ft', cm: 304.8 }, switch: { t: 'Floor to switchboard, 4 ft', cm: 121.9 }, own: { t: 'I will type it', cm: 200 } };
+// The owner can still make AI pictures by hand: add ?hand to the address. Customers never see it.
+const HAND = !!window.claude || new URLSearchParams(location.search).has('hand');
 const STEPS = [['room', 'Room'], ['item', 'Item'], ['place', 'Place'], ['result', 'Picture']];
 
 const S = { step: 'home', mode: 'add', room: null, ref: null, item: null, place: null, spots: [], spot: 0, results: [], show: 0, ai: { on: false, left: 0 }, unit: 'in', sample: false, busy: null, haveCm: null, shop: null, run: 0, last: null, warn: null };
@@ -44,7 +47,7 @@ function remember() {
   clearTimeout(keepTimer);
   keepTimer = setTimeout(async () => {
     if (!S.room || S.sample) return;
-    try { S.room.blob ||= await toBlob(S.room.canvas, 0.93); await keep.put({ room: S.room.blob, ratio: S.room.ratio, ref: S.ref, results: S.results.slice(0, 8).map(({ blob, label, note, at }) => ({ blob, label, note, at })) }); } catch { /* private window or full: the app still works */ }
+    try { S.room.blob ||= await toBlob(S.room.canvas, 0.93); await keep.put({ room: S.room.blob, ratio: S.room.ratio, ref: S.ref, results: S.results.slice(0, 8).map(({ blob, label, note, at, quick }) => ({ blob, label, note, at, quick })) }); } catch { /* private window or full: the app still works */ }
   }, 500);
 }
 
@@ -211,8 +214,8 @@ async function addResult({ canvas, check, at }, extra = {}) {
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 async function makeReal() {
   if (S.busy) return;
-  if (S.sample && !S.ai.on) return showSample();
-  if (!S.ai.on) return byHand();
+  if (!S.ai.on && samplePicture()) return showSample();
+  if (!S.ai.on) return HAND ? byHand() : quickResult();
   const run = S.run; S.busy = { t: 'Making your picture', p: 8 }; draw();
   const tick = setInterval(() => { if (!S.busy) return; S.busy.p = Math.min(94, S.busy.p + (94 - S.busy.p) * 0.07); const r = $('.rule'); if (r) r.style.setProperty('--w', S.busy.p + '%'); }, 1000);
   try {
@@ -236,9 +239,19 @@ async function makeReal() {
     S.busy = null; if (e.code === 'off') S.ai.on = false; if (e.code === 'person-full') S.ai.left = 0; draw(); toast(e.message);
   } finally { clearInterval(tick); }
 }
+// Free before and after, made on the customer's own device. No AI.
+function quickCanvas() {
+  const { canvas, w, h } = S.room, c = newCanvas(w, h), g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(canvas, 0, 0);
+  if (S.mode === 'move') { const d = g.getImageData(0, 0, w, h); fillFromBeside(d.data, w, h, S.item.from); g.putImageData(d, 0, 0); }
+  paintInto(g, 1); return c;
+}
+async function quickResult() {
+  const b = boxNow();
+  try { await addResult({ canvas: quickCanvas(), check: { ok: true, problems: [] }, at: Math.round(clamp(Math.min(b.x, S.item.from?.x ?? b.x) / S.room.w * 100 - 4, 4, 60)) }, { quick: true }); go('result'); } catch (e) { toast(e.message); }
+}
+const samplePicture = () => (!S.sample ? null : S.mode === 'move' ? 'room-move' : { 'led-43': 'room-tv', 'green-sofa': 'room-sofa' }[S.item?.slug] || null);
 async function showSample() {
-  const file = S.mode === 'move' ? 'room-move' : S.item.slug === 'led-43' ? 'room-tv' : S.item.slug === 'green-sofa' ? 'room-sofa' : null;
-  if (!file) return toast('In this preview the example room works with the green sofa, the LED TV, or moving the inverter.');
+  const file = samplePicture();
   S.moved = false; useSpot(0); S.busy = { t: 'Opening the picture', p: 60 }; draw(); await wait(500);
   try { const d = finish(await loadImage(`img/${file}.jpg`)); await addResult(d, { sample: true }); S.busy = null; go('result'); } catch { S.busy = null; draw(); toast('The example picture could not be loaded.'); }
 }
@@ -398,7 +411,14 @@ function boxOverlay(b, W, H, colour, done, label, hint) {
 function paintInto(g, k) {                    // the free quick view, used for spots and for saving
   const b = boxNow(), it = S.item, move = S.mode === 'move'; g.save(); g.scale(k, k);
   if (it.mount === 'floor' && !move) { g.save(); g.translate(b.x + b.w / 2, b.y + b.h); g.scale(b.w / 2, b.w * 0.05); const r = g.createRadialGradient(0, 0, 0, 0, 0, 1.05); r.addColorStop(0, 'rgba(0,0,0,.5)'); r.addColorStop(0.7, 'rgba(0,0,0,.28)'); r.addColorStop(1, 'rgba(0,0,0,0)'); g.fillStyle = r; g.beginPath(); g.arc(0, 0, 1.05, 0, 7); g.fill(); g.restore(); }
-  g.drawImage(it.cut, b.x, b.y, b.w, b.h); g.restore();
+  if (move && it.soft !== it.cut) { it.softCut = softEdges(it.cut); it.soft = it.cut; }
+  g.drawImage(move ? it.softCut : it.cut, b.x, b.y, b.w, b.h); g.restore();
+}
+function softEdges(src) {
+  const { width: w, height: h } = src, c = newCanvas(w, h), g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(src, 0, 0);
+  const d = g.getImageData(0, 0, w, h), e = Math.max(3, Math.min(w, h) * 0.09);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) d.data[(y * w + x) * 4 + 3] = 255 * Math.min(1, (x + 1) / e, (w - x) / e, (y + 1) / e, (h - y) / e);
+  g.putImageData(d, 0, 0); return c;
 }
 function drawPlace() {
   const { room, item: it } = S, W = room.w, H = room.h, move = S.mode === 'move';
@@ -409,8 +429,8 @@ function drawPlace() {
     side: `<h2>${move ? 'Choose the new place' : 'Choose a place'}</h2><p>Tap a suggestion, or drag the ${move ? 'item' : 'product'} yourself. ${it.mount === 'floor' ? 'It gets bigger as it comes closer to you, as in real life.' : 'Put the round handle where that wall meets the floor.'}</p>
       <div class="spots">${S.spots.map((s, i) => `<button data-spot="${i}" aria-pressed="${!S.moved && i === S.spot}" ${S.busy ? 'disabled' : ''}><canvas></canvas><span>${esc(s.label)}</span></button>`).join('')}</div>
       <p class="note small">${S.ref.guess ? 'You did not mark a door, so this size is a guess.' : 'Sizes come from your marked line and are a close guide, not a measurement.'} Check with a tape before you buy.</p>
-      ${S.sample && !S.ai.on ? '<p class="small soft">This is the example room. The real picture was made earlier by the same AI.</p>' : ''}`,
-    go: `<button class="btn main" data-a="real" ${S.busy || !canMake ? 'disabled' : ''}>${S.busy ? 'Making it…' : canMake ? 'Make it look real' : 'No free pictures left today'}</button>${S.ai.on && canMake && !S.busy ? `<p class="small soft" style="text-align:center">${S.ai.left} free ${S.ai.left === 1 ? 'picture' : 'pictures'} left today</p>` : ''}${S.busy || move ? '' : '<button class="link" data-a="quick" style="padding:0">Save this quick view</button>'}`,
+      ${!S.ai.on && samplePicture() ? '<p class="small soft">This is the example room. The real picture was made earlier by the same AI.</p>' : ''}`,
+    go: `<button class="btn main" data-a="real" ${S.busy || !canMake ? 'disabled' : ''}>${S.busy ? 'Making it…' : !canMake ? 'No free pictures left today' : S.ai.on || samplePicture() || HAND ? 'Make it look real' : 'See before and after'}</button>${S.ai.on && canMake && !S.busy ? `<p class="small soft" style="text-align:center">${S.ai.left} free ${S.ai.left === 1 ? 'picture' : 'pictures'} left today</p>` : ''}${S.busy || (!S.ai.on && !HAND) ? '' : '<button class="link" data-a="quick" style="padding:0">Save this quick view</button>'}`,
   });
   putCanvas(room.canvas, W, H);
   const nowPlace = S.place, was = S.spot;
@@ -443,7 +463,7 @@ async function drawResult() {
       ${r.sample ? '<p class="small soft">Example picture, made earlier by the same AI.</p>' : ''}
       ${S.results.length > 1 ? `<div><b>Your pictures</b><div class="strip" style="margin-top:8px">${S.results.map((x, i) => `<button data-show="${i}" aria-pressed="${i === S.show}" aria-label="${esc(x.label)}"><img src="${x.url}" alt=""></button>`).join('')}</div></div>` : ''}
       <div class="row"><button class="btn" data-a="save">Save picture</button>${canShare(r.blob) ? '<button class="btn" data-a="share">Share</button>' : ''}</div>
-      <p class="note small">This is an AI picture to help you imagine it. Colour and size are close, not exact. Measure with a tape before you buy.</p>`,
+      <p class="note small">${r.quick ? 'This is a quick view to help you imagine it. Light and angle are simple, and size is close, not exact.' : 'This is an AI picture to help you imagine it. Colour and size are close, not exact.'} Measure with a tape before you buy.</p>`,
     go: `${num ? `<a class="btn main" target="_blank" rel="noopener" href="https://wa.me/${num}?text=${encodeURIComponent(`Hi, I saw the ${s.name} in my room with Room Studio and I am interested.`)}">Ask the shop on WhatsApp</a>` : ''}<button class="btn ${num ? '' : 'main'}" data-go2="place">Try another place</button><button class="btn" data-a="another">Try another product</button>`,
   });
   fitFrame(w, h); wireCompare(app);
@@ -459,7 +479,7 @@ const act = {
   itemok: () => { if (!(S.item.wCm >= 5 && S.item.wCm <= 800 && S.item.hCm >= 5 && S.item.hCm <= 500)) return toast('Please check the width and height. One of them does not look right.'); S.moved = false; S.run++; findSpots(); go('place'); },
   moveok: () => { finishMove(); S.moved = false; findSpots(); go('place'); },
   real: makeReal,
-  quick: async () => { const c = newCanvas(S.room.w, S.room.h), g = c.getContext('2d'); g.drawImage(S.room.canvas, 0, 0); paintInto(g, 1); try { await saveFile(await toBlob(c), 'room-quick-view.jpg'); } catch (e) { sorrySave(e); } },
+  quick: async () => { try { await saveFile(await toBlob(quickCanvas()), 'room-quick-view.jpg'); } catch (e) { sorrySave(e); } },
   save: async () => { try { await saveFile(S.results[S.show].blob, 'my-room.jpg'); } catch (e) { sorrySave(e); } },
   share: async () => { try { await navigator.share({ files: [new File([S.results[S.show].blob], 'my-room.jpg', { type: 'image/jpeg' })], text: 'What do you think?' }); } catch (e) { if (e.name !== 'AbortError') toast('Sharing did not work. Save the picture and send it yourself.'); } },
   another: () => { S.mode = 'add'; S.item = null; S.haveCm = null; go('item'); },

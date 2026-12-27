@@ -12,7 +12,9 @@ You need a GitHub account, a Netlify account and a Google AI key.
 4. **Add the key.** In Netlify open *Project configuration > Environment variables*, add `GEMINI_API_KEY` with your key, then *Deploys > Trigger deploy*. Never put the key in any file you upload.
 5. Open your Netlify link on your phone, take a photo, and press **Make it look real**.
 
-If you skip steps 1 and 4 the app still works, with the free quick view and the "make it by hand" helper.
+If you skip steps 1 and 4 the app still works and costs nothing. Customers get a free before and after: a neat cut-out at close to its real size, and a simple clean-up of the old spot when something is moved.
+
+For your own use, add `?hand` to the address to see the steps for making the realistic picture by hand in the Gemini app.
 
 ## Run it on your own computer
 
@@ -65,4 +67,4 @@ AI picture tools guess sizes. In our test, a 7 ft sofa described only in words c
 
 - `public/` is the app people see. `js/geometry.js` does the measuring, `js/verify.js` checks each AI picture.
 - `netlify/functions/` and `lib/` are the server: the key, the limits and the call to Google.
-- `npm test` runs 23 checks. No key needed.
+- `npm test` runs 24 checks. No key needed.
