@@ -43,3 +43,10 @@ test('only the product is kept from the free AI picture', () => {
   const r = squareMask(a, b, W, t); assert.deepEqual(r.shift, [6, 6, 6]); assert.ok(r.changed > 0.95); assert.equal(r.mask[105 * W + 100], 255); assert.equal(r.mask[10 * W + 10], 0); assert.equal(r.mask[190 * W + 100], 0);
   assert.ok(squareMask(a, a, W, t).changed < 0.01);
 });
+test('a pale product with a shadow tail measures its true width at real photo sizes', () => {
+  for (const z of [3, 6, 12]) {
+    const w = W * z, h = H * z, a = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const X = x / z, Y = y / z, c = X > 24 && X < 50 && Y > 6 && Y < 54 ? 243 : X >= 50 && X < 64 && Y > 51.6 && Y < 53.4 ? 190 : 217, i = (y * w + x) * 4; a[i] = a[i + 1] = a[i + 2] = c; a[i + 3] = 255; }
+    const r = cutPlainBackground(a, w, h, 72); assert.ok(r.plain, 'size ' + z); assert.ok(Math.abs(r.box.w / z - 26) <= 4, `size ${z}: ${r.box.w / z}`);
+  }
+});
