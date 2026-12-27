@@ -47,7 +47,7 @@ function remember() {
   clearTimeout(keepTimer);
   keepTimer = setTimeout(async () => {
     if (!S.room || S.sample) return;
-    try { S.room.blob ||= await toBlob(S.room.canvas, 0.93); await keep.put({ room: S.room.blob, ratio: S.room.ratio, ref: S.ref, results: S.results.slice(0, 8).map(({ blob, label, note, at, quick, ai }) => ({ blob, label, note, at, quick, ai })) }); } catch { /* private window or full: the app still works */ }
+    try { S.room.blob ||= await toBlob(S.room.canvas, 0.93); await keep.put({ room: S.room.blob, ratio: S.room.ratio, ref: S.ref, results: S.results.slice(0, 8).map(({ blob, label, note, at, quick, ai, slug }) => ({ blob, label, note, at, quick, ai, slug })) }); } catch { /* private window or full: the app still works */ }
   }, 500);
 }
 
@@ -223,7 +223,7 @@ const SAY = { 'nothing-changed': 'the item may be missing or barely visible', 'r
 async function addResult({ canvas, check, at }, extra = {}) {
   const blob = await toBlob(canvas), it = S.item, spot = S.moved ? 'your own spot' : (S.spots[S.spot]?.label || 'your own spot');
   const note = check.ok ? '' : `Look closely at this one: ${check.problems.map((p) => SAY[p]).join(', and ')}.`;
-  S.results.unshift({ blob, at, url: URL.createObjectURL(blob), label: `${S.mode === 'move' ? 'Moved' : it.name || KINDS[it.kind].t}, ${spot[0].toLowerCase()}${spot.slice(1)}`, note, ...extra }); S.show = 0;
+  S.results.unshift({ blob, at, url: URL.createObjectURL(blob), label: `${S.mode === 'move' ? 'Moved' : it.name || KINDS[it.kind].t}, ${spot[0].toLowerCase()}${spot.slice(1)}`, note, slug: it.slug, ...extra }); S.show = 0;
 }
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 async function makeReal() {
@@ -521,7 +521,7 @@ async function drawResult() {
   const r = S.results[S.show], { w, h } = S.room; over = null;
   S.room.url ||= URL.createObjectURL(S.room.blob ||= await toBlob(S.room.canvas, 0.93));
   if (S.step !== 'result') return;
-  const s = S.shop && S.item?.slug === S.shop.slug ? S.shop : null, num = (s?.whatsapp || '').replace(/\D/g, '');
+  const s = S.shop && r.slug === S.shop.slug ? S.shop : null, more = ready('place') || products.some((x) => x.slug === r.slug), num = (s?.whatsapp || '').replace(/\D/g, '');
   layout({
     stage: compare(S.room.url, r.url, r.label, 'Before', 'After', r.at ?? 50),
     side: `<h2>${esc(r.label)}</h2>${r.note ? `<p class="note warn">${esc(r.note)}</p>` : '<p>Drag across the picture to compare. Everything away from the item is still your own photo.</p>'}
@@ -529,7 +529,7 @@ async function drawResult() {
       ${S.results.length > 1 ? `<div><b>Your pictures</b><div class="strip" style="margin-top:8px">${S.results.map((x, i) => `<button data-show="${i}" aria-pressed="${i === S.show}" aria-label="${esc(x.label)}"><img src="${x.url}" alt=""></button>`).join('')}</div></div>` : ''}
       <div class="row"><button class="btn" data-a="save">Save picture</button>${canShare(r.blob) ? '<button class="btn" data-a="share">Share</button>' : ''}</div>
       <p class="note small">${r.quick ? 'This is a quick view to help you imagine it. Light and angle are simple, and size is close, not exact.' : 'This is an AI picture to help you imagine it. Small details may differ, so check the shop\'s photo. Colour and size are close, not exact.'} Measure with a tape before you buy.</p>`,
-    go: `${num ? `<a class="btn main" target="_blank" rel="noopener" href="https://wa.me/${num}?text=${encodeURIComponent(`Hi, I saw the ${s.name} in my room with Room Studio and I am interested.`)}">Ask the shop on WhatsApp</a>` : ''}<button class="btn ${num ? '' : 'main'}" data-go2="place">Try another place</button><button class="btn" data-a="another">Try another product</button>`,
+    go: `${num ? `<a class="btn main" target="_blank" rel="noopener" href="https://wa.me/${num}?text=${encodeURIComponent(`Hi, I saw the ${s.name} in my room with Room Studio and I am interested.`)}">Ask the shop on WhatsApp</a>` : ''}${more ? `<button class="btn ${num ? '' : 'main'}" data-a="again">Try another place</button>` : ''}<button class="btn ${num || more ? '' : 'main'}" data-a="another">Try another product</button>`,
   });
   fitFrame(w, h); wireCompare(app);
 }
@@ -537,7 +537,9 @@ async function drawResult() {
 /* ---------- buttons ---------- */
 const act = {
   cam: () => camera('room'), up: () => choose('room'), ex: example, pcam: () => camera('item'), pup: () => choose('item'),
-  cont: () => go(S.results.length ? 'result' : 'room'),
+  // a shop's link always leads to that shop's product, even for someone who used the app before
+  cont: () => (S.shop && !S.item ? (S.ref?.touched ? afterRoom() : go('room')) : go(S.results.length ? 'result' : 'room')),
+  again: () => { const p = products.find((x) => x.slug === S.results[S.show]?.slug); if (ready('place')) go('place'); else if (p) useProduct(p).then(() => go('item')); else act.another(); },
   wipe: async () => { S.run++; Object.assign(S, { room: null, ref: null, results: [], item: null, place: null }); clearTimeout(keepTimer); try { await keep.clear(); } catch { /* nothing kept */ } draw(); toast('Your photos were deleted from this device.'); },
   noref: () => { const { w, h } = S.room, s = h * 0.29 / 140; Object.assign(S.ref, { kind: 'door', cm: 213.4, x1: w / 2, x2: w / 2, y2: h * 0.75, y1: h * 0.75 - 213.4 * s, guess: true, touched: true }); afterRoom(); toast('I will guess the size. For a true size, use a photo that shows a whole door.'); },
   refok: () => { S.ref.guess = false; S.ref.touched = true; afterRoom(); },
