@@ -1,6 +1,39 @@
 // Removes a plain background (white, grey, one colour) inside the browser. Free, no AI.
 // It spreads inwards from the edges of the picture and stops at the product.
 export function cutPlainBackground(px, W, H, strength = 50) {
+  const whole = px.slice();
+  const first = cut(px, W, H, strength, false);
+  const solid = (r) => r.plain && (r.kept * W * H) / (r.box.w * r.box.h) > 0.3;
+  if (solid(first)) return first;
+  // A pale product on a pale background gets eaten by the first way. Try again on a small copy, where faint
+  // edges have no gaps, stopping at every edge. Then scale that outline back up.
+  for (const size of [300, 220]) {
+    const r = carefulCut(whole, px, W, H, size, Math.min(strength, 45), solid);
+    if (r) return r;
+  }
+  return { ...first, plain: false };
+}
+
+function carefulCut(whole, px, W, H, size, strength, solid) {
+  const z = Math.min(1, size / Math.max(W, H)), w = Math.max(8, Math.round(W * z)), h = Math.max(8, Math.round(H * z)), sm = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const x0 = Math.floor(x * W / w), x1 = Math.max(x0 + 1, Math.floor((x + 1) * W / w)), y0 = Math.floor(y * H / h), y1 = Math.max(y0 + 1, Math.floor((y + 1) * H / h)), t = [0, 0, 0]; let c = 0;
+    for (let v = y0; v < y1; v++) for (let u = x0; u < x1; u++) { const i = (v * W + u) * 4; t[0] += whole[i]; t[1] += whole[i + 1]; t[2] += whole[i + 2]; c++; }
+    const o = (y * w + x) * 4; sm[o] = t[0] / c; sm[o + 1] = t[1] / c; sm[o + 2] = t[2] / c; sm[o + 3] = 255;
+  }
+  const r = cut(sm, w, h, strength, true);
+  if (!solid({ ...r, box: { w: r.box.w * W / w, h: r.box.h * H / h } })) return null;
+  const at = (x, y) => sm[(Math.min(h - 1, Math.max(0, y)) * w + Math.min(w - 1, Math.max(0, x))) * 4 + 3];
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const u = (x + 0.5) * w / W - 0.5, v = (y + 0.5) * h / H - 0.5, a = Math.floor(u), b = Math.floor(v), f = u - a, g = v - b, i = (y * W + x) * 4;
+    const m = (at(a, b) * (1 - f) + at(a + 1, b) * f) * (1 - g) + (at(a, b + 1) * (1 - f) + at(a + 1, b + 1) * f) * g;
+    px[i] = whole[i]; px[i + 1] = whole[i + 1]; px[i + 2] = whole[i + 2]; px[i + 3] = z === 1 ? sm[i + 3] : Math.min(255, Math.max(0, (m - 128) * 3 + 128)); // sharpen the scaled outline
+  }
+  const x = Math.floor(r.box.x * W / w), y = Math.floor(r.box.y * H / h);
+  return { ...r, box: { x, y, w: Math.min(W, Math.ceil((r.box.x + r.box.w) * W / w)) - x, h: Math.min(H, Math.ceil((r.box.y + r.box.h) * H / h)) - y } };
+}
+
+function cut(px, W, H, strength, careful) {
   const n = W * H, seen = new Uint8Array(n), stack = [];
   const edge = [];
   for (let x = 0; x < W; x += 3) edge.push(x, (H - 1) * W + x);
@@ -17,6 +50,12 @@ export function cutPlainBackground(px, W, H, strength = 50) {
   };
   const jump = (a, b) => Math.max(Math.abs(px[a * 4] - px[b * 4]), Math.abs(px[a * 4 + 1] - px[b * 4 + 1]), Math.abs(px[a * 4 + 2] - px[b * 4 + 2]));
   const ok = (k) => far(k) < 12 || (far(k) < reach && tint(k) < 16);
+  // how fast the picture changes around this pixel; used to stop at faint edges
+  const span = Math.max(2, Math.round(Math.max(W, H) / 150));
+  const slope = (k) => {
+    const x = k % W, y = (k / W) | 0, a = y * W + Math.max(0, x - span), b = y * W + Math.min(W - 1, x + span), c = Math.max(0, y - span) * W + x, d = Math.min(H - 1, y + span) * W + x;
+    return Math.max(jump(a, b), jump(c, d));
+  };
   const seed = (k) => { if (!seen[k] && ok(k)) { seen[k] = 1; stack.push(k); } };
   for (let x = 0; x < W; x++) { seed(x); seed((H - 1) * W + x); }
   for (let y = 0; y < H; y++) { seed(y * W); seed(y * W + W - 1); }
@@ -25,11 +64,14 @@ export function cutPlainBackground(px, W, H, strength = 50) {
     for (const m of [x > 0 ? k - 1 : -1, x < W - 1 ? k + 1 : -1, k - W, k + W]) {
       if (m < 0 || m >= n || seen[m] || !ok(m)) continue;
       if (far(m) >= 12 && jump(k, m) > step) continue;
+      if (careful && far(m) >= 5 && slope(m) > 9) continue;
       seen[m] = 1; stack.push(m);
     }
   }
+  dropShadows(px, seen, W, H);
   // keep only sizeable pieces so specks do not stretch the outline
   const box = biggestPiece(seen, W, H);
+  if (careful) trimTails(seen, W, H, box);
   let kept = 0;
   for (let k = 0; k < n; k++) {
     if (seen[k]) { px[k * 4 + 3] = 0; continue; }
@@ -64,4 +106,39 @@ function biggestPiece(bg, W, H) {
   const big = pieces.filter((p) => p.c > top * 0.02);
   const x0 = Math.min(...big.map((p) => p.x0)), y0 = Math.min(...big.map((p) => p.y0));
   return { x: x0, y: y0, w: Math.max(...big.map((p) => p.x1)) - x0 + 1, h: Math.max(...big.map((p) => p.y1)) - y0 + 1 };
+}
+
+// The shop photo's own floor shadow can be left floating under the product. Remove grey pieces low down.
+function dropShadows(px, bg, W, H) {
+  const mark = new Uint8Array(W * H), pieces = []; let top = H, bottom = 0;
+  for (let s = 0; s < W * H; s++) {
+    if (bg[s] || mark[s]) continue;
+    const st = [s], all = []; mark[s] = 1; let tint = 0, ys = 0;
+    while (st.length) {
+      const k = st.pop(), x = k % W, i = k * 4; all.push(k); ys += (k / W) | 0;
+      tint += Math.max(px[i], px[i + 1], px[i + 2]) - Math.min(px[i], px[i + 1], px[i + 2]);
+      for (const m of [x > 0 ? k - 1 : -1, x < W - 1 ? k + 1 : -1, k - W, k + W]) if (m >= 0 && m < W * H && !bg[m] && !mark[m]) { mark[m] = 1; st.push(m); }
+    }
+    pieces.push({ all, tint: tint / all.length, y: ys / all.length });
+  }
+  if (pieces.length < 2) return;
+  const main = pieces.reduce((a, b) => (b.all.length > a.all.length ? b : a));
+  for (const k of main.all) { const y = (k / W) | 0; if (y < top) top = y; if (y > bottom) bottom = y; }
+  const low = top + (bottom - top) * 0.66;
+  for (const p of pieces) if (p !== main && p.all.length < main.all.length * 0.15 && p.tint < 16 && p.y > low) for (const k of p.all) bg[k] = 1;
+}
+
+// A floor shadow can stick out sideways at the foot of a pale product and make it measure too wide.
+// Remove columns at either side that hold nothing but a thin line near the bottom.
+function trimTails(bg, W, H, box) {
+  const thin = (x) => {
+    let c = 0, top = H;
+    for (let y = box.y; y < box.y + box.h; y++) if (!bg[y * W + x]) { c++; if (y < top) top = y; }
+    return c < box.h * 0.12 && top > box.y + box.h * 0.85;
+  };
+  const most = Math.floor(box.w * 0.35), drop = (x) => { for (let y = box.y; y < box.y + box.h; y++) bg[y * W + x] = 1; };
+  let n = 0;
+  while (n < most && thin(box.x)) { drop(box.x); box.x++; box.w--; n++; }
+  n = 0;
+  while (n < most && thin(box.x + box.w - 1)) { drop(box.x + box.w - 1); box.w--; n++; }
 }

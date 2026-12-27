@@ -80,3 +80,26 @@ export function blendMask(a, b, W, H, boxes, shift) {
   m = pass(pass(pass(m, 6, true), 3, false), 2, false);
   return Uint8Array.from(m, (v) => Math.round(v * 255));
 }
+
+// Used with the free AI, which redraws one square part of the room and repaints small details everywhere in it.
+// Keeps only the product and the shadows touching it. a and b are the square before and after, W x W.
+// open says which sides of the square are also the edge of the whole photo.
+export function squareMask(a, b, W, target, open = {}) {
+  const n = W * W, area = { x: target.x - target.w * 0.07 - 8, y: target.y - target.h * 0.06 - 8, w: target.w * 1.14 + 16, h: target.h * 1.16 + 18 };
+  const limit = { x: area.x - area.w * 0.12 - 14, y: area.y - 10, w: area.w * 1.24 + 28, h: area.h + 30 };
+  const within = (q, x, y) => x >= q.x && x < q.x + q.w && y >= q.y && y < q.y + q.h;
+  const shift = [0, 1, 2].map((c) => { const v = []; for (let k = 0; k < n; k += 5) if (!within(area, k % W, (k / W) | 0)) v.push(b[k * 4 + c] - a[k * 4 + c]); v.sort((p, q) => p - q); return v[v.length >> 1] || 0; });
+  const diff = (k) => { const i = k * 4; return Math.max(Math.abs(b[i] - a[i] - shift[0]), Math.abs(b[i + 1] - a[i + 1] - shift[1]), Math.abs(b[i + 2] - a[i + 2] - shift[2])); };
+  const on = new Float32Array(n), st = []; let changed = 0, all = 0;
+  for (let k = 0; k < n; k++) { const x = k % W, y = (k / W) | 0; if (within(target, x, y)) { all++; if (diff(k) > 30) changed++; } if (within(area, x, y)) { on[k] = 1; st.push(k); } }
+  while (st.length) { const k = st.pop(), x = k % W; for (const m of [x > 0 ? k - 1 : -1, x < W - 1 ? k + 1 : -1, k - W, k + W]) if (m >= 0 && m < n && !on[m] && within(limit, m % W, (m / W) | 0) && diff(m) > 42) { on[m] = 1; st.push(m); } }
+  const blur = (s, R) => {
+    const t = new Float32Array(n), o = new Float32Array(n), d = 2 * R + 1;
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) { let v = 0; for (let q = -R; q <= R; q++) v += s[y * W + Math.min(W - 1, Math.max(0, x + q))]; t[y * W + x] = v / d; }
+    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) { let v = 0; for (let q = -R; q <= R; q++) v += t[Math.min(W - 1, Math.max(0, y + q)) * W + x]; o[y * W + x] = v / d; }
+    return o;
+  };
+  const m = blur(blur(on, 5), 4), out = new Uint8Array(n), side = (free, d) => (free ? 1 : Math.min(1, d / 14));
+  for (let k = 0; k < n; k++) { const x = k % W, y = (k / W) | 0; out[k] = 255 * m[k] * Math.min(side(open.left, x), side(open.right, W - 1 - x), side(open.top, y), side(open.bottom, W - 1 - y)); }
+  return { mask: out, shift, changed: all ? changed / all : 0 };
+}

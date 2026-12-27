@@ -1,6 +1,6 @@
-import { makeScale, itemBox, grow, defaultSpots, fitMessage, sizeText, inch } from './geometry.js';
+import { makeScale, itemBox, grow, squareAround, defaultSpots, fitMessage, sizeText, inch } from './geometry.js';
 import { cutPlainBackground } from './cutout.js';
-import { checkPicture, blendMask, photoWarning } from './verify.js';
+import { checkPicture, blendMask, squareMask, photoWarning } from './verify.js';
 import { buildPrompt } from './prompts.js';
 import { fillFromBeside } from './patch.js';
 import { newCanvas, loadImage, readPhoto, pixels, toBlob, toBase64, saveFile, canShare, keep } from './photo.js';
@@ -47,7 +47,7 @@ function remember() {
   clearTimeout(keepTimer);
   keepTimer = setTimeout(async () => {
     if (!S.room || S.sample) return;
-    try { S.room.blob ||= await toBlob(S.room.canvas, 0.93); await keep.put({ room: S.room.blob, ratio: S.room.ratio, ref: S.ref, results: S.results.slice(0, 8).map(({ blob, label, note, at, quick }) => ({ blob, label, note, at, quick })) }); } catch { /* private window or full: the app still works */ }
+    try { S.room.blob ||= await toBlob(S.room.canvas, 0.93); await keep.put({ room: S.room.blob, ratio: S.room.ratio, ref: S.ref, results: S.results.slice(0, 8).map(({ blob, label, note, at, quick, ai }) => ({ blob, label, note, at, quick, ai })) }); } catch { /* private window or full: the app still works */ }
   }, 500);
 }
 
@@ -104,10 +104,24 @@ async function api(path, body) {
   if (!r.ok) throw Object.assign(new Error(j.message || 'Something went wrong. Please try again.'), { code: j.error });
   return j;
 }
-const status = async () => { try { const s = await api('status'); S.ai = { on: s.ai === true, left: s.left ?? 0 }; } catch { S.ai = { on: false, left: 0 }; } };
+const FREE_A_DAY = 10;                       // free AI pictures one person can make in a day
+const tries = {
+  day: () => new Date().toISOString().slice(0, 10),
+  used() { try { const v = JSON.parse(localStorage.getItem('rs-tries')); return v?.d === this.day() ? v.n : 0; } catch { return this.n || 0; } },
+  add(by) { this.n = Math.max(0, this.used() + by); try { localStorage.setItem('rs-tries', JSON.stringify({ d: this.day(), n: this.n })); } catch { /* private window */ } },
+  left() { return Math.max(0, FREE_A_DAY - this.used()); },
+};
+async function status() {
+  S.ai = { on: false, left: 0, how: 'off' };
+  try { const s = await api('status'); if (s.ai === true) { S.ai = { on: true, left: s.left ?? 0, how: 'google' }; return; } } catch { /* no server here */ }
+  try { const r = await fetch('ai/status'); if (r.ok && (await r.json()).free === true) S.ai = { on: true, left: tries.left(), how: 'free' }; } catch { /* no free AI here */ }
+}
+// The free AI is good at adding things but not at moving them, so moving uses the simple way.
+const aiReady = () => S.ai.on && !(S.ai.how === 'free' && S.mode === 'move');
+const looks = () => S.ai.on && S.ai.how === 'google';   // finding doors and places is only in the Google version
 
 async function findDoor() {
-  if (!S.ai.on || S.sample) return;
+  if (!looks() || S.sample) return;
   const run = S.run, room = S.room;
   try {
     const a = await api('look', { room: toBase64(room.canvas, 1024, 0.8), item: { name: 'sofa', wCm: 213, hCm: 90, mount: 'floor' } });
@@ -121,7 +135,7 @@ async function findSpots() {
   S.spots = defaultSpots(S.item, scale(), S.ref, S.room.w, S.room.h); useSpot(0);
   if (S.sample && S.mode === 'add') { const k = S.room.w / 777, s = S.item.mount === 'wall' ? { x: 354.5 * k, y: 250 * k, floorY: 420 * k } : { x: 318 * k, y: 459 * k, floorY: 459 * k }; S.spots = [{ label: 'By the window', ...s }, ...S.spots.slice(1)]; if (S.item.mount === 'wall') S.spots[0].label = 'Middle of the wall'; useSpot(0); }
   if (S.sample && S.mode === 'move') { const k = S.room.w / 777; S.spots = [{ label: 'Corner by the window', x: 274 * k, y: 418 * k, floorY: 418 * k }, ...S.spots.slice(1)]; useSpot(0); }
-  if (!S.ai.on || S.sample || S.mode === 'move') return;
+  if (!looks() || S.sample || S.mode === 'move') return;
   const run = S.run, item = S.item;
   try {
     const a = await api('look', { room: toBase64(S.room.canvas, 1024, 0.8), item: plainItem() });
@@ -214,8 +228,9 @@ async function addResult({ canvas, check, at }, extra = {}) {
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 async function makeReal() {
   if (S.busy) return;
-  if (!S.ai.on && samplePicture()) return showSample();
-  if (!S.ai.on) return HAND ? byHand() : quickResult();
+  if (!looks() && samplePicture()) return showSample();
+  if (!aiReady()) return HAND ? byHand() : quickResult();
+  if (S.ai.how === 'free') return makeFree();
   const run = S.run; S.busy = { t: 'Making your picture', p: 8 }; draw();
   const tick = setInterval(() => { if (!S.busy) return; S.busy.p = Math.min(94, S.busy.p + (94 - S.busy.p) * 0.07); const r = $('.rule'); if (r) r.style.setProperty('--w', S.busy.p + '%'); }, 1000);
   try {
@@ -238,6 +253,56 @@ async function makeReal() {
     if (run !== S.run) return;
     S.busy = null; if (e.code === 'off') S.ai.on = false; if (e.code === 'person-full') S.ai.left = 0; draw(); toast(e.message);
   } finally { clearInterval(tick); }
+}
+// The free AI: send one square part of the room, then put only the product back into the customer's photo.
+async function makeFree() {
+  const run = S.run, it = S.item, { canvas, w, h } = S.room, target = boxNow(), sq = squareAround(target, w, h);
+  S.busy = { t: 'Making your picture', p: 12 }; draw();
+  const tick = setInterval(() => { if (!S.busy) return; S.busy.p = Math.min(94, S.busy.p + (94 - S.busy.p) * 0.2); $('.rule')?.style.setProperty('--w', S.busy.p + '%'); }, 1000);
+  const part = (paint) => { const c = newCanvas(500, 500), g = c.getContext('2d'), k = 500 / sq.s; g.imageSmoothingQuality = 'high'; g.drawImage(canvas, sq.x, sq.y, sq.s, sq.s, 0, 0, 500, 500); if (paint) g.drawImage(it.cut, (target.x - sq.x) * k, (target.y - sq.y) * k, target.w * k, target.h * k); return c; };
+  const shop = (() => { const { photo, crop } = it, k = 500 / Math.max(crop.w, crop.h), c = newCanvas(Math.max(64, crop.w * k), Math.max(64, crop.h * k)), g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.imageSmoothingQuality = 'high'; g.drawImage(photo, crop.x, crop.y, crop.w, crop.h, 0, 0, crop.w * k, crop.h * k); return c; })();
+  try {
+    const files = await Promise.all([part(), part(true), shop].map((c) => toBlob(c, 0.95)));
+    let best = null;
+    for (let i = 0; i < 2; i++) {
+      const f = new FormData(); ['room', 'guide', 'product'].forEach((k, n) => f.append(k, files[n], k + '.jpg'));
+      f.append('name', it.name || KINDS[it.kind].t); f.append('kind', it.kind); f.append('mount', it.mount); f.append('seed', String(1 + Math.floor(Math.random() * 900)));
+      let a;
+      try { a = await sendPicture(f); } catch (e) { if (best) break; throw e; }
+      if (run !== S.run) return;
+      const done = finishFree(await loadImage(`data:image/jpeg;base64,${a.image}`), target, sq);
+      if (!best || done.check.problems.length < best.check.problems.length) best = done;
+      if (best.check.ok) break;
+    }
+    if (run !== S.run) return;
+    tries.add(1); S.ai.left = tries.left();
+    await addResult(best, { ai: 'free' }); S.busy = null; go('result');
+  } catch (e) {
+    if (run !== S.run) return;
+    S.busy = null; if (e.code === 'site-full' || e.code === 'person-full') S.ai = { on: false, left: 0, how: 'off' };
+    draw(); toast(e.code === 'site-full' || e.code === 'person-full' ? `${e.message} You can still see a simple before and after.` : e.message);
+  } finally { clearInterval(tick); }
+}
+async function sendPicture(form) {             // mobile connections drop now and then, so try up to three times
+  for (let i = 0; ; i++) {
+    let r = null;
+    try { r = await fetch('ai/picture', { method: 'POST', body: form, signal: AbortSignal.timeout?.(60000) }); } catch { if (i === 2) throw Object.assign(new Error('The connection dropped. Please check your internet and try again.'), { code: 'offline' }); await wait(1200); continue; }
+    const j = await r.json().catch(() => ({}));
+    if (r.ok && j.image) return j;
+    throw Object.assign(new Error(j.message || 'The picture service did not answer. Please try again.'), { code: j.error });
+  }
+}
+function finishFree(img, target, sq) {
+  const { canvas, w, h } = S.room, W = 400, k = W / sq.s, t = { x: (target.x - sq.x) * k, y: (target.y - sq.y) * k, w: target.w * k, h: target.h * k };
+  const before = newCanvas(sq.s, sq.s); before.getContext('2d').drawImage(canvas, -sq.x, -sq.y);
+  const { mask, shift, changed } = squareMask(pixels(before, W, W), pixels(img, W, W), W, t, { left: sq.x <= 0, top: sq.y <= 0, right: sq.x + sq.s >= w, bottom: sq.y + sq.s >= h });
+  const c = newCanvas(sq.s, sq.s), g = c.getContext('2d', { willReadFrequently: true }); g.imageSmoothingQuality = 'high'; g.drawImage(img, 0, 0, sq.s, sq.s);
+  const d = g.getImageData(0, 0, sq.s, sq.s), p = d.data; for (let i = 0; i < p.length; i += 4) { p[i] -= shift[0]; p[i + 1] -= shift[1]; p[i + 2] -= shift[2]; } g.putImageData(d, 0, 0);
+  const m = newCanvas(W, W), mg = m.getContext('2d'), md = mg.createImageData(W, W); for (let i = 0; i < mask.length; i++) md.data[i * 4 + 3] = mask[i]; mg.putImageData(md, 0, 0);
+  g.globalCompositeOperation = 'destination-in'; g.drawImage(m, 0, 0, sq.s, sq.s);
+  const out = newCanvas(w, h), o = out.getContext('2d'); o.drawImage(canvas, 0, 0); o.drawImage(c, sq.x, sq.y);
+  const problems = changed < 0.12 ? ['nothing-changed'] : [];
+  return { canvas: out, check: { problems, ok: !problems.length }, at: Math.round(clamp(target.x / w * 100 - 5, 4, 60)) };
 }
 // Free before and after, made on the customer's own device. No AI.
 function quickCanvas() {
@@ -307,7 +372,7 @@ function drawHome() {
   <section class="under"><div><b>At its real size</b><p class="soft">Mark one thing you know, like a 7 ft door. The app works out how big the product should look in every part of the room.</p></div>
   <div><b>Your room stays yours</b><p class="soft">Only the area around the product changes. Every other part of the picture is your own photo.</p></div>
   <div><b>Move what you already own</b><p class="soft">Draw a box around the inverter, the TV or the fridge and see it on the other side of the room.</p></div></section>
-  <footer class="foot"><span>Your photos are kept on this device${S.ai.on ? ', and sent to Google\'s AI only when you ask for help or a picture' : ''}. We do not store them.</span>${has ? '<button class="link" data-a="wipe">Delete my photos from this device</button>' : ''}</footer>`;
+  <footer class="foot"><span>Your photos are kept on this device${S.ai.on ? `, and sent to ${S.ai.how === 'free' ? 'Cloudflare' : 'Google'}\'s AI only when you ask for a picture` : ''}. We do not store them.</span>${has ? '<button class="link" data-a="wipe">Delete my photos from this device</button>' : ''}</footer>`;
   wireCompare(app);
 }
 
@@ -422,15 +487,15 @@ function softEdges(src) {
 }
 function drawPlace() {
   const { room, item: it } = S, W = room.w, H = room.h, move = S.mode === 'move';
-  const canMake = !S.ai.on || S.ai.left > 0;
+  const ai = aiReady(), pre = !looks() && samplePicture(), canMake = !ai || pre || S.ai.left > 0;
   layout({
     stage: S.busy ? `<div class="busy"><b>${esc(S.busy.t)}</b><div class="rule" style="--w:${S.busy.p}%"></div><span>This usually takes under a minute. Keep this page open.</span></div>` : '',
     tools: S.busy ? '' : icons.retake,
     side: `<h2>${move ? 'Choose the new place' : 'Choose a place'}</h2><p>Tap a suggestion, or drag the ${move ? 'item' : 'product'} yourself. ${it.mount === 'floor' ? 'It gets bigger as it comes closer to you, as in real life.' : 'Put the round handle where that wall meets the floor.'}</p>
       <div class="spots">${S.spots.map((s, i) => `<button data-spot="${i}" aria-pressed="${!S.moved && i === S.spot}" ${S.busy ? 'disabled' : ''}><canvas></canvas><span>${esc(s.label)}</span></button>`).join('')}</div>
       <p class="note small">${S.ref.guess ? 'You did not mark a door, so this size is a guess.' : 'Sizes come from your marked line and are a close guide, not a measurement.'} Check with a tape before you buy.</p>
-      ${!S.ai.on && samplePicture() ? '<p class="small soft">This is the example room. The real picture was made earlier by the same AI.</p>' : ''}`,
-    go: `<button class="btn main" data-a="real" ${S.busy || !canMake ? 'disabled' : ''}>${S.busy ? 'Making it…' : !canMake ? 'No free pictures left today' : S.ai.on || samplePicture() || HAND ? 'Make it look real' : 'See before and after'}</button>${S.ai.on && canMake && !S.busy ? `<p class="small soft" style="text-align:center">${S.ai.left} free ${S.ai.left === 1 ? 'picture' : 'pictures'} left today</p>` : ''}${S.busy || (!S.ai.on && !HAND) ? '' : '<button class="link" data-a="quick" style="padding:0">Save this quick view</button>'}`,
+      ${pre ? '<p class="small soft">This is the example room. The real picture was made earlier by AI.</p>' : ''}`,
+    go: `<button class="btn main" data-a="real" ${S.busy || !canMake ? 'disabled' : ''}>${S.busy ? 'Making it…' : !canMake ? 'No free pictures left today' : ai || pre || HAND ? 'Make it look real' : 'See before and after'}</button>${ai && !pre && canMake && !S.busy ? `<p class="small soft" style="text-align:center">${S.ai.left} free ${S.ai.left === 1 ? 'picture' : 'pictures'} left today</p>` : ''}${S.busy || (!ai && !HAND) ? '' : '<button class="link" data-a="quick" style="padding:0">Save this quick view</button>'}`,
   });
   putCanvas(room.canvas, W, H);
   const nowPlace = S.place, was = S.spot;
@@ -460,10 +525,10 @@ async function drawResult() {
   layout({
     stage: compare(S.room.url, r.url, r.label, 'Before', 'After', r.at ?? 50),
     side: `<h2>${esc(r.label)}</h2>${r.note ? `<p class="note warn">${esc(r.note)}</p>` : '<p>Drag across the picture to compare. Everything away from the item is still your own photo.</p>'}
-      ${r.sample ? '<p class="small soft">Example picture, made earlier by the same AI.</p>' : ''}
+      ${r.sample ? '<p class="small soft">Example picture, made earlier by AI.</p>' : ''}
       ${S.results.length > 1 ? `<div><b>Your pictures</b><div class="strip" style="margin-top:8px">${S.results.map((x, i) => `<button data-show="${i}" aria-pressed="${i === S.show}" aria-label="${esc(x.label)}"><img src="${x.url}" alt=""></button>`).join('')}</div></div>` : ''}
       <div class="row"><button class="btn" data-a="save">Save picture</button>${canShare(r.blob) ? '<button class="btn" data-a="share">Share</button>' : ''}</div>
-      <p class="note small">${r.quick ? 'This is a quick view to help you imagine it. Light and angle are simple, and size is close, not exact.' : 'This is an AI picture to help you imagine it. Colour and size are close, not exact.'} Measure with a tape before you buy.</p>`,
+      <p class="note small">${r.quick ? 'This is a quick view to help you imagine it. Light and angle are simple, and size is close, not exact.' : 'This is an AI picture to help you imagine it. Small details may differ, so check the shop\'s photo. Colour and size are close, not exact.'} Measure with a tape before you buy.</p>`,
     go: `${num ? `<a class="btn main" target="_blank" rel="noopener" href="https://wa.me/${num}?text=${encodeURIComponent(`Hi, I saw the ${s.name} in my room with Room Studio and I am interested.`)}">Ask the shop on WhatsApp</a>` : ''}<button class="btn ${num ? '' : 'main'}" data-go2="place">Try another place</button><button class="btn" data-a="another">Try another product</button>`,
   });
   fitFrame(w, h); wireCompare(app);
