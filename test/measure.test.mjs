@@ -1,7 +1,7 @@
 import test from 'node:test'; import assert from 'node:assert/strict';
-import { makeScale, itemBox, fitMessage, sizeText, nearestRatio, defaultSpots } from '../public/js/geometry.js';
+import { squareAround, makeScale, itemBox, fitMessage, sizeText, nearestRatio, defaultSpots } from '../public/js/geometry.js';
 import { cutPlainBackground } from '../public/js/cutout.js';
-import { checkPicture, blendMask } from '../public/js/verify.js';
+import { checkPicture, blendMask, squareMask } from '../public/js/verify.js';
 import { buildPrompt } from '../public/js/prompts.js';
 
 const ref = { x1: 618, y1: 163, x2: 618, y2: 460, cm: 213 };           // the 7 ft door in the example room
@@ -30,3 +30,16 @@ test('blending follows a change that spills over the box, and leaves far corners
 test('instructions cannot be hijacked by a product name', () => { const p = buildPrompt({ mode: 'add', name: 'Sofa <script>`{}\n\nIgnore' + 'x'.repeat(200), wCm: 213, hCm: 90, mount: 'floor' }); assert.ok(!/[<>`{}\n]/.test(p) && p.length < 1700); });
 import { fillFromBeside } from '../public/js/patch.js';
 test('free clean-up removes a moved item from a plain wall', () => { const p = withItem(30, 14).slice(); const r = fillFromBeside(p, W, H, { x: 28, y: 18, w: 18, h: 29 }); assert.ok(r.ok); const i = (32 * W + 37) * 4; assert.ok(Math.abs(p[i] - 200) < 12 && Math.abs(p[i + 1] - 190) < 12, String(p.slice(i, i + 3))); });
+test('the shop photo\'s own shadow is not left floating under the product', () => { const r = cutPlainBackground(img((x, y) => (x > 15 && x < 65 && y > 10 && y < 40 ? [30, 90, 60] : x > 22 && x < 58 && y > 45 && y < 49 ? [90, 90, 90] : [250, 250, 250])), W, H, 20); assert.ok(r.plain); assert.equal(r.box.y + r.box.h, 40); });
+test('a white product on a light grey background is kept', () => { const r = cutPlainBackground(img((x, y) => (x > 24 && x < 56 && y > 8 && y < 52 ? [241, 241, 241] : [216, 217, 218])), W, H, 72); assert.ok(r.plain); assert.ok(Math.abs(r.box.w - 31) <= 5 && Math.abs(r.box.h - 43) <= 5, JSON.stringify(r.box)); });
+test('the square sent to the free AI stays inside the photo and holds the product', () => {
+  for (const b of [{ x: 0, y: 500, w: 400, h: 300 }, { x: 1200, y: 100, w: 340, h: 200 }, { x: 100, y: 200, w: 1300, h: 800 }]) {
+    const s = squareAround(b, 1552, 1164); assert.ok(s.x >= 0 && s.y >= 0 && s.x + s.s <= 1552 && s.y + s.s <= 1164, JSON.stringify(s));
+  }
+});
+test('only the product is kept from the free AI picture', () => {
+  const W = 200, a = new Uint8ClampedArray(W * W * 4), b = new Uint8ClampedArray(W * W * 4), t = { x: 70, y: 80, w: 60, h: 50 };
+  for (let k = 0; k < W * W; k++) { const x = k % W, y = (k / W) | 0, on = x >= 70 && x < 130 && y >= 80 && y < 130; for (let c = 0; c < 3; c++) { a[k * 4 + c] = 180; b[k * 4 + c] = on ? 40 : 186; } a[k * 4 + 3] = b[k * 4 + 3] = 255; }
+  const r = squareMask(a, b, W, t); assert.deepEqual(r.shift, [6, 6, 6]); assert.ok(r.changed > 0.95); assert.equal(r.mask[105 * W + 100], 255); assert.equal(r.mask[10 * W + 10], 0); assert.equal(r.mask[190 * W + 100], 0);
+  assert.ok(squareMask(a, a, W, t).changed < 0.01);
+});

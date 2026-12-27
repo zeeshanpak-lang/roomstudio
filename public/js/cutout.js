@@ -1,6 +1,16 @@
 // Removes a plain background (white, grey, one colour) inside the browser. Free, no AI.
 // It spreads inwards from the edges of the picture and stops at the product.
 export function cutPlainBackground(px, W, H, strength = 50) {
+  const whole = px.slice(), first = cut(px, W, H, strength, false);
+  const solid = (r) => r.plain && (r.kept * W * H) / (r.box.w * r.box.h) > 0.3;
+  if (solid(first)) return first;
+  // A pale product on a pale background gets eaten by the first way, so try again and stop at every edge.
+  const again = whole.slice(), second = cut(again, W, H, Math.min(strength, 45), true);
+  if (solid(second)) { px.set(again); return second; }
+  return { ...first, plain: false };
+}
+
+function cut(px, W, H, strength, careful) {
   const n = W * H, seen = new Uint8Array(n), stack = [];
   const edge = [];
   for (let x = 0; x < W; x += 3) edge.push(x, (H - 1) * W + x);
@@ -17,6 +27,12 @@ export function cutPlainBackground(px, W, H, strength = 50) {
   };
   const jump = (a, b) => Math.max(Math.abs(px[a * 4] - px[b * 4]), Math.abs(px[a * 4 + 1] - px[b * 4 + 1]), Math.abs(px[a * 4 + 2] - px[b * 4 + 2]));
   const ok = (k) => far(k) < 12 || (far(k) < reach && tint(k) < 16);
+  // how fast the picture changes around this pixel; used to stop at faint edges
+  const span = Math.max(2, Math.round(Math.max(W, H) / 150));
+  const slope = (k) => {
+    const x = k % W, y = (k / W) | 0, a = y * W + Math.max(0, x - span), b = y * W + Math.min(W - 1, x + span), c = Math.max(0, y - span) * W + x, d = Math.min(H - 1, y + span) * W + x;
+    return Math.max(jump(a, b), jump(c, d));
+  };
   const seed = (k) => { if (!seen[k] && ok(k)) { seen[k] = 1; stack.push(k); } };
   for (let x = 0; x < W; x++) { seed(x); seed((H - 1) * W + x); }
   for (let y = 0; y < H; y++) { seed(y * W); seed(y * W + W - 1); }
@@ -25,9 +41,11 @@ export function cutPlainBackground(px, W, H, strength = 50) {
     for (const m of [x > 0 ? k - 1 : -1, x < W - 1 ? k + 1 : -1, k - W, k + W]) {
       if (m < 0 || m >= n || seen[m] || !ok(m)) continue;
       if (far(m) >= 12 && jump(k, m) > step) continue;
+      if (careful && far(m) >= 5 && slope(m) > 9) continue;
       seen[m] = 1; stack.push(m);
     }
   }
+  dropShadows(px, seen, W, H);
   // keep only sizeable pieces so specks do not stretch the outline
   const box = biggestPiece(seen, W, H);
   let kept = 0;
@@ -64,4 +82,24 @@ function biggestPiece(bg, W, H) {
   const big = pieces.filter((p) => p.c > top * 0.02);
   const x0 = Math.min(...big.map((p) => p.x0)), y0 = Math.min(...big.map((p) => p.y0));
   return { x: x0, y: y0, w: Math.max(...big.map((p) => p.x1)) - x0 + 1, h: Math.max(...big.map((p) => p.y1)) - y0 + 1 };
+}
+
+// The shop photo's own floor shadow can be left floating under the product. Remove grey pieces low down.
+function dropShadows(px, bg, W, H) {
+  const mark = new Uint8Array(W * H), pieces = []; let top = H, bottom = 0;
+  for (let s = 0; s < W * H; s++) {
+    if (bg[s] || mark[s]) continue;
+    const st = [s], all = []; mark[s] = 1; let tint = 0, ys = 0;
+    while (st.length) {
+      const k = st.pop(), x = k % W, i = k * 4; all.push(k); ys += (k / W) | 0;
+      tint += Math.max(px[i], px[i + 1], px[i + 2]) - Math.min(px[i], px[i + 1], px[i + 2]);
+      for (const m of [x > 0 ? k - 1 : -1, x < W - 1 ? k + 1 : -1, k - W, k + W]) if (m >= 0 && m < W * H && !bg[m] && !mark[m]) { mark[m] = 1; st.push(m); }
+    }
+    pieces.push({ all, tint: tint / all.length, y: ys / all.length });
+  }
+  if (pieces.length < 2) return;
+  const main = pieces.reduce((a, b) => (b.all.length > a.all.length ? b : a));
+  for (const k of main.all) { const y = (k / W) | 0; if (y < top) top = y; if (y > bottom) bottom = y; }
+  const low = top + (bottom - top) * 0.66;
+  for (const p of pieces) if (p !== main && p.all.length < main.all.length * 0.15 && p.tint < 16 && p.y > low) for (const k of p.all) bg[k] = 1;
 }

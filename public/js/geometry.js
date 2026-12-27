@@ -76,3 +76,10 @@ export function nearestRatio(w, h) {
   const r = w / h;
   return Object.entries(RATIOS).sort((a, b) => Math.abs(Math.log(a[1] / r)) - Math.abs(Math.log(b[1] / r)))[0];
 }
+
+// The square part of the room sent to the free AI: the product with enough room around it for shadows.
+export function squareAround(box, W, H) {
+  const s = Math.round(Math.min(W, H, Math.max(Math.max(W, H) * 0.36, box.w * 1.42, box.h * 1.75)));
+  const at = (c, max) => Math.round(Math.min(Math.max(0, c - s / 2), max - s));
+  return { x: at(box.x + box.w / 2, W), y: at(box.y + box.h / 2, H), s };
+}

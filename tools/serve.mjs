@@ -13,6 +13,11 @@ export const server = http.createServer(async (req, res) => {
       const r = await handle(api[1], new Request(url, { method: req.method, headers: req.headers, body: parts.length ? Buffer.concat(parts) : undefined }), { env: process.env, store, ip: req.socket.remoteAddress });
       res.writeHead(r.status, Object.fromEntries(r.headers)).end(Buffer.from(await r.arrayBuffer())); return;
     }
+    if (url.pathname.startsWith('/ai/') && process.env.FREE_AI_URL) {      // for trying the free AI on your computer
+      const parts = []; for await (const c of req) parts.push(c);
+      const r = await fetch(process.env.FREE_AI_URL + url.pathname.slice(3), { method: req.method, headers: { ...(req.headers['content-type'] ? { 'content-type': req.headers['content-type'] } : {}), origin: process.env.FREE_AI_ORIGIN || req.headers.origin || '' }, body: parts.length ? Buffer.concat(parts) : undefined });
+      res.writeHead(r.status, { 'Content-Type': 'application/json' }).end(Buffer.from(await r.arrayBuffer())); return;
+    }
     const f = normalize(join(pub, decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname))); if (!f.startsWith(pub)) { res.writeHead(403).end(); return; }
     const data = await readFile(f); res.writeHead(200, { 'Content-Type': types[extname(f)] || 'application/octet-stream', 'Cache-Control': 'no-cache' }).end(data);
   } catch (e) { res.writeHead(e.code === 'ENOENT' ? 404 : 500).end('Not found'); }

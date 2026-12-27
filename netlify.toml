@@ -9,6 +9,13 @@
 [build.environment]
   NODE_VERSION = "22"
 
+# Free AI pictures come from the Cloudflare program in cloudflare/worker.js
+[[redirects]]
+  from = "/ai/*"
+  to = "https://roomstudio-ai.zeesh496.workers.dev/:splat"
+  status = 200
+  force = true
+
 [[headers]]
   for = "/*"
   [headers.values]
