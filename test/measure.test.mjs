@@ -44,9 +44,13 @@ test('only the product is kept from the free AI picture', () => {
   assert.ok(squareMask(a, a, W, t).changed < 0.01);
 });
 test('a pale product with a shadow tail measures its true width at real photo sizes', () => {
-  for (const z of [3, 6, 12]) {
-    const w = W * z, h = H * z, a = new Uint8ClampedArray(w * h * 4);
-    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const X = x / z, Y = y / z, c = X > 24 && X < 50 && Y > 6 && Y < 54 ? 243 : X >= 50 && X < 64 && Y > 51.6 && Y < 53.4 ? 190 : 217, i = (y * w + x) * 4; a[i] = a[i + 1] = a[i + 2] = c; a[i + 3] = 255; }
-    const r = cutPlainBackground(a, w, h, 72); assert.ok(r.plain, 'size ' + z); assert.ok(Math.abs(r.box.w / z - 26) <= 4, `size ${z}: ${r.box.w / z}`);
+  for (const z of [4, 7, 12]) {                                        // soft edges, as in a real photo
+    const w = W * z, h = H * z, a = new Uint8ClampedArray(w * h * 4), soft = 2.5, mix = (d) => Math.min(1, Math.max(0, d / soft + 0.5));
+    const box = (x, y, x0, y0, x1, y1) => mix(Math.min(x - x0, x1 - x, y - y0, y1 - y));
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const tail = box(x, y, 40 * z, 51.4 * z, 64 * z, 53.6 * z), body = box(x, y, 24 * z, 6 * z, 50 * z, 54 * z), i = (y * w + x) * 4; let c = 217; c += (188 - c) * tail; c += (238 - c) * body;
+      a[i] = a[i + 1] = a[i + 2] = c; a[i + 3] = 255;
+    }
+    const r = cutPlainBackground(a, w, h, 72); assert.ok(r.plain, 'size ' + z); assert.ok(Math.abs(r.box.w / z - 26) <= 3, `size ${z}: ${r.box.w / z}`);
   }
 });

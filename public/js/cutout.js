@@ -134,7 +134,7 @@ function trimTails(bg, W, H, box) {
   const thin = (x) => {
     let c = 0, top = H;
     for (let y = box.y; y < box.y + box.h; y++) if (!bg[y * W + x]) { c++; if (y < top) top = y; }
-    return c < box.h * 0.08 && top > box.y + box.h * 0.85;
+    return c < box.h * 0.12 && top > box.y + box.h * 0.85;
   };
   const most = Math.floor(box.w * 0.35), drop = (x) => { for (let y = box.y; y < box.y + box.h; y++) bg[y * W + x] = 1; };
   let n = 0;
