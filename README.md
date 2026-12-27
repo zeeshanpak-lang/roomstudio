@@ -51,7 +51,7 @@ Google's price for a 2K picture is about 5 US cents (checked 24 Dec 2026). A pic
 
 The program is `cloudflare/worker.js`. It runs in Cloudflare as **roomstudio-ai**, with two bindings: `AI` (Workers AI) and `LIMITS` (the KV store roomstudio-limits). `netlify.toml` passes `/ai/*` on your site to it.
 
-- Cloudflare gives 10,000 free units a day. One picture used roughly 70 to 100 in our tests, so about **100 pictures a day for the whole site**. They come back at 5 in the morning, Pakistan time.
+- Cloudflare gives 10,000 free units a day. One picture uses about 117 (104 for the picture and 13 for the three photos sent), so about **85 pictures a day for the whole site**. A picture that fails the app's own check is made once more and uses twice as much. The units come back at 5 in the morning, Pakistan time.
 - When they are used up, nothing is charged. Customers see a short message and get the simple before and after.
 - One person can make 10 a day (`FREE_A_DAY` in `public/js/app.js`). One internet address can make 40 (`PER_ADDRESS` in the worker), because mobile networks share addresses.
 - The worker only answers your own site. If the site's address changes, change `SITE` in the worker and paste the file into Cloudflare again.
