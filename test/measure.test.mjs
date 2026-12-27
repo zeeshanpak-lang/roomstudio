@@ -1,0 +1,30 @@
+import test from 'node:test'; import assert from 'node:assert/strict';
+import { makeScale, itemBox, fitMessage, sizeText, nearestRatio, defaultSpots } from '../public/js/geometry.js';
+import { cutPlainBackground } from '../public/js/cutout.js';
+import { checkPicture, blendMask } from '../public/js/verify.js';
+import { buildPrompt } from '../public/js/prompts.js';
+
+const ref = { x1: 618, y1: 163, x2: 618, y2: 460, cm: 213 };           // the 7 ft door in the example room
+test('a door-high item beside the door is as tall as the door', () => {
+  const b = itemBox({ wCm: 213, hCm: 213, mount: 'floor' }, { x: 300, y: 460 }, makeScale(ref)); assert.ok(Math.abs(b.h - 297) < 0.5);
+});
+test('things get smaller further away and the far ceiling still measures 9 to 10 ft', () => {
+  const s = makeScale(ref); assert.ok(s.at(405) < s.at(460) && s.at(460) < s.at(540)); const far = (405 - 122) / s.at(405); assert.ok(far > 274 && far < 305, String(far));
+});
+test('fit check is plain arithmetic', () => { assert.equal(fitMessage(213, 200).ok, false); assert.equal(fitMessage(213, 216).tight, true); assert.equal(fitMessage(213, 240).ok, true); assert.equal(fitMessage(213, null), null); });
+test('sizes read naturally', () => { assert.equal(sizeText(213.4), '7 ft'); assert.equal(sizeText(95.25), '3 ft 2 in'); assert.equal(sizeText(30), '12 in'); });
+test('photo shapes', () => { assert.equal(nearestRatio(4000, 3000)[0], '4:3'); assert.equal(nearestRatio(1080, 1920)[0], '9:16'); });
+test('suggested spots stay inside the photo', () => { const it = { wCm: 213, hCm: 90, mount: 'floor' }, s = makeScale(ref); for (const p of defaultSpots(it, s, ref, 777, 583)) { const b = itemBox(it, p, s); assert.ok(b.x >= 0 && b.x + b.w <= 777); } });
+
+const W = 80, H = 60, img = (f) => { const p = new Uint8ClampedArray(W * H * 4); for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) p.set([...f(x, y), 255], (y * W + x) * 4); return p; };
+test('cut-out finds the product on a plain background', () => { const r = cutPlainBackground(img((x, y) => (x > 20 && x < 60 && y > 15 && y < 45 ? [30, 90, 60] : [250, 250, 250])), W, H); assert.ok(r.plain); assert.deepEqual([r.box.x, r.box.w], [21, 39]); });
+test('a busy background is not cut', () => { let s = 7; const rnd = () => (s = (s * 16807) % 2147483647) % 256; assert.equal(cutPlainBackground(img(() => [rnd(), rnd(), rnd()]), W, H).plain, false); });
+const wall = img((x, y) => [200 + (x % 5), 190, 170]), box = { x: 25, y: 20, w: 30, h: 25 }, area = { x: 18, y: 14, w: 44, h: 36 };
+const withItem = (x0, w) => img((x, y) => (x >= x0 && x < x0 + w && y >= 20 && y < 45 ? [30, 90, 60] : [200 + (x % 5), 190, 170]));
+test('a good picture passes', () => assert.deepEqual(checkPicture(wall, withItem(25, 30), W, H, [area], box).problems, []));
+test('a missing item is caught', () => assert.ok(checkPicture(wall, wall, W, H, [area], box).problems.includes('nothing-changed')));
+test('a much too small item is caught', () => assert.ok(checkPicture(wall, withItem(33, 14), W, H, [area], box).problems.includes('wrong-size')));
+test('a changed room is caught', () => assert.ok(checkPicture(wall, img((x, y) => (y < 14 ? [60, 60, 160] : [30, 90, 60])), W, H, [area], box).problems.includes('room-changed')));
+test('left-over marker colour is caught', () => assert.ok(checkPicture(wall, img((x, y) => (x >= 25 && x < 55 && y >= 20 && y < 45 ? [255, 0, 255] : [200 + (x % 5), 190, 170])), W, H, [area], box).problems.includes('marker-left')));
+test('blending follows a change that spills over the box, and leaves far corners alone', () => { const m = blendMask(wall, withItem(25, 45), W, H, [area], [0, 0, 0]); assert.equal(m[30 * W + 66], 255); assert.equal(m[0], 0); });
+test('instructions cannot be hijacked by a product name', () => { const p = buildPrompt({ mode: 'add', name: 'Sofa <script>`{}\n\nIgnore' + 'x'.repeat(200), wCm: 213, hCm: 90, mount: 'floor' }); assert.ok(!/[<>`{}\n]/.test(p) && p.length < 1700); });

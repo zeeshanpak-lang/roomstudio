@@ -1,0 +1,4 @@
+[
+  { "slug": "green-sofa", "name": "Green velvet 3-seater sofa", "kind": "sofa", "mount": "floor", "widthIn": 84, "heightIn": 38, "image": "img/sofa.jpg", "shop": "Example shop", "price": "", "whatsapp": "" },
+  { "slug": "led-43", "name": "43 inch LED TV", "kind": "tv", "mount": "wall", "widthIn": 37.5, "heightIn": 22, "image": "img/tv.jpg", "shop": "Example shop", "price": "", "whatsapp": "" }
+]
