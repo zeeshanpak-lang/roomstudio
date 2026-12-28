@@ -56,7 +56,7 @@ export function defaultSpots(item, scale, ref, W, H) {
   const xs = half * 2 + edge * 2 > W ? [W / 2] : [fit(W * 0.24), fit(W * 0.5), fit(W * 0.76)];
   return xs.map((x, i) => ({ label: xs.length === 1 ? 'Middle' : names[i], x, y: Math.max(item.hCm * s * 0.5, y), floorY: foot }));
 }
-export const wallCentre = (item) => (item.kind === 'ac' ? 225 : item.kind === 'tv' ? 120 : 150);
+export const wallCentre = (item) => ({ ac: 225, tv: 120, picture: 155, mirror: 145 }[item.kind] || 150);
 
 // Plain arithmetic on tape-measure numbers. The AI never decides this.
 export function fitMessage(needCm, haveCm) {

@@ -3,6 +3,7 @@ import { cutPlainBackground } from './cutout.js';
 import { checkPicture, blendMask, squareMask, photoWarning } from './verify.js';
 import { buildPrompt } from './prompts.js';
 import { fillFromBeside } from './patch.js';
+import { readColours, wallsFrom, coveredBy, patchAt, softEdge, presentColour, paintOver, askSize, hexToRgb, COLOURS } from './paint.js';
 import { newCanvas, loadImage, readPhoto, pixels, toBlob, toBase64, saveFile, canShare, keep } from './photo.js';
 
 const $ = (s, el = document) => el.querySelector(s);
@@ -16,16 +17,17 @@ const ICON = {
 };
 
 const KINDS = {
-  sofa: { t: 'Sofa', w: 84, h: 36, m: 'floor' }, tv: { t: 'LED TV', w: 37.5, h: 22, m: 'wall' }, ac: { t: 'Split AC', w: 36, h: 12, m: 'wall' },
-  fridge: { t: 'Fridge', w: 26, h: 66, m: 'floor' }, bed: { t: 'Bed', w: 66, h: 45, m: 'floor' }, table: { t: 'Table', w: 48, h: 30, m: 'floor' },
-  inverter: { t: 'Inverter', w: 12, h: 8, m: 'wall' }, dispenser: { t: 'Water dispenser', w: 12, h: 38, m: 'floor' }, other: { t: 'Something else', w: 36, h: 36, m: 'floor' },
+  sofa: { t: 'Sofa', w: 84, h: 36, m: 'floor' }, bed: { t: 'Bed', w: 66, h: 45, m: 'floor' }, dining: { t: 'Dining table', w: 78, h: 36, m: 'floor' }, table: { t: 'Table', w: 48, h: 30, m: 'floor' },
+  chair: { t: 'Chair', w: 28, h: 36, m: 'floor' }, wardrobe: { t: 'Wardrobe', w: 48, h: 78, m: 'floor' }, picture: { t: 'Wall picture (scenery)', w: 36, h: 24, m: 'wall' }, mirror: { t: 'Mirror', w: 24, h: 36, m: 'wall' },
+  tv: { t: 'LED TV', w: 37.5, h: 22, m: 'wall' }, ac: { t: 'Split AC', w: 36, h: 12, m: 'wall' }, fridge: { t: 'Fridge', w: 26, h: 66, m: 'floor' }, washer: { t: 'Washing machine', w: 24, h: 36, m: 'floor' },
+  dispenser: { t: 'Water dispenser', w: 12, h: 38, m: 'floor' }, inverter: { t: 'Inverter', w: 12, h: 8, m: 'wall' }, plant: { t: 'Plant or lamp', w: 18, h: 48, m: 'floor' }, other: { t: 'Something else', w: 36, h: 36, m: 'floor' },
 };
 const REFS = { door: { t: 'Door, 7 ft', cm: 213.4 }, ceiling: { t: 'Floor to ceiling, 10 ft', cm: 304.8 }, switch: { t: 'Floor to switchboard, 4 ft', cm: 121.9 }, own: { t: 'I will type it', cm: 200 } };
 // The owner can still make AI pictures by hand: add ?hand to the address. Customers never see it.
 const HAND = !!window.claude || new URLSearchParams(location.search).has('hand');
 const STEPS = [['room', 'Room'], ['item', 'Item'], ['place', 'Place'], ['result', 'Picture']];
 
-const S = { step: 'home', mode: 'add', room: null, ref: null, item: null, place: null, spots: [], spot: 0, results: [], show: 0, ai: { on: false, left: 0 }, unit: 'in', sample: false, busy: null, haveCm: null, shop: null, run: 0, last: null, warn: null };
+const S = { step: 'home', mode: 'add', room: null, ref: null, item: null, place: null, spots: [], spot: 0, results: [], show: 0, ai: { on: false, left: 0 }, unit: 'in', sample: false, busy: null, haveCm: null, paint: null, hex: null, shop: null, run: 0, last: null, warn: null };
 let products = [];
 
 /* ---------- small helpers ---------- */
@@ -47,7 +49,7 @@ function remember() {
   clearTimeout(keepTimer);
   keepTimer = setTimeout(async () => {
     if (!S.room || S.sample) return;
-    try { S.room.blob ||= await toBlob(S.room.canvas, 0.93); await keep.put({ room: S.room.blob, ratio: S.room.ratio, ref: S.ref, results: S.results.slice(0, 8).map(({ blob, label, note, at, quick, ai, slug }) => ({ blob, label, note, at, quick, ai, slug })) }); } catch { /* private window or full: the app still works */ }
+    try { S.room.blob ||= await toBlob(S.room.first, 0.93); await keep.put({ room: S.room.blob, ratio: S.room.ratio, ref: S.ref, walls: S.room.walls || null, results: S.results.slice(0, 8).map(({ blob, label, note, at, quick, ai, slug, paint, parts, cover }) => ({ blob, label, note, at, quick, ai, slug, paint, parts, cover })) }); } catch { /* private window or full: the app still works */ }
   }, 500);
 }
 
@@ -83,7 +85,7 @@ async function take(file) {
   } catch (e) { toast(e.message || 'That photo could not be used. Please try another one.'); }
 }
 function useRoom(p) {
-  S.run++; S.room = p; S.busy = null; S.results = []; S.spots = []; S.place = null; if (S.mode === 'move') S.item = null;
+  S.run++; S.room = p; p.first = p.canvas; p.parts = []; p.cover = null; S.paint = null; S.busy = null; S.results = []; S.spots = []; S.place = null; if (S.mode !== 'add') { S.mode = 'add'; S.item = null; }
   S.warn = photoWarning(pixels(p.canvas, 320, 320 * p.h / p.w), 320, Math.round(320 * p.h / p.w));
   const { w, h } = p; S.ref = { kind: 'door', cm: REFS.door.cm, x1: w * 0.6, y1: h * 0.3, x2: w * 0.6, y2: h * 0.76, touched: false };
 }
@@ -221,9 +223,10 @@ function finish(img) {
 }
 const SAY = { 'nothing-changed': 'the item may be missing or barely visible', 'room-changed': 'other parts of the room may have changed', 'marker-left': 'some of the marking colour may still show', 'wrong-size': 'the size may be off' };
 async function addResult({ canvas, check, at }, extra = {}) {
+  const [mw, mh] = smallSize(S.room.w, S.room.h, MASK), hides = coveredBy(readColours(pixels(S.room.canvas, mw, mh), mw, mh), readColours(pixels(canvas, mw, mh), mw, mh)), cover = S.room.cover ? hides.map((v, k) => (v || S.room.cover[k] ? 1 : 0)) : hides;
   const blob = await toBlob(canvas), it = S.item, spot = S.moved ? 'your own spot' : (S.spots[S.spot]?.label || 'your own spot');
   const note = check.ok ? '' : `Look closely at this one: ${check.problems.map((p) => SAY[p]).join(', and ')}.`;
-  S.results.unshift({ blob, at, url: URL.createObjectURL(blob), label: `${S.mode === 'move' ? 'Moved' : it.name || KINDS[it.kind].t}, ${spot[0].toLowerCase()}${spot.slice(1)}`, note, slug: it.slug, ...extra }); S.show = 0;
+  S.results.unshift({ blob, at, url: URL.createObjectURL(blob), label: `${S.mode === 'move' ? 'Moved' : it.name || KINDS[it.kind].t}, ${spot[0].toLowerCase()}${spot.slice(1)}`, note, slug: it.slug, cover, parts: [...S.room.parts, S.mode === 'move' ? 'one item moved' : it.name || KINDS[it.kind].t], ...extra }); S.show = 0;
 }
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 async function makeReal() {
@@ -314,12 +317,87 @@ async function quickResult() {
   const b = boxNow();
   try { await addResult({ canvas: quickCanvas(), check: { ok: true, problems: [] }, at: Math.round(clamp(Math.min(b.x, S.item.from?.x ?? b.x) / S.room.w * 100 - 4, 4, 60)) }, { quick: true }); go('result'); } catch (e) { toast(e.message); }
 }
-const samplePicture = () => (!S.sample ? null : S.mode === 'move' ? 'room-move' : { 'led-43': 'room-tv', 'green-sofa': 'room-sofa' }[S.item?.slug] || null);
+const samplePicture = () => (!S.sample || S.room.parts.length ? null : S.mode === 'move' ? 'room-move' : { 'led-43': 'room-tv', 'green-sofa': 'room-sofa' }[S.item?.slug] || null);
 async function showSample() {
   const file = samplePicture();
   S.moved = false; useSpot(0); S.busy = { t: 'Opening the picture', p: 60 }; draw(); await wait(500);
   try { const d = finish(await loadImage(`img/${file}.jpg`)); await addResult(d, { sample: true }); S.busy = null; go('result'); } catch { S.busy = null; draw(); toast('The example picture could not be loaded.'); }
 }
+
+/* ---------- trying paint colours ---------- */
+const MASK = 640;                            // walls are worked out at this size, then fitted to the photo's edges
+const smallSize = (w, h, max) => { const k = Math.min(1, max / Math.max(w, h)); return [Math.round(w * k), Math.round(h * k)]; };
+async function startPaint() {
+  S.mode = 'paint'; S.item = null; S.place = null; S.hex ||= COLOURS[7][1];
+  if (S.paint?.of === S.room.canvas) return draw();
+  S.paint = null; const run = ++S.run, room = S.room, [w, h] = smallSize(room.w, room.h, MASK), photo = (c) => pixels(c, w, h);
+  let mask = null, how = 'ai';
+  try {
+    if (room.walls?.w === w && room.walls.h === h) mask = room.walls.mask;
+    else if (S.sample) { const p = pixels(await loadImage('img/room-walls.png'), w, h); mask = new Uint8Array(w * h); for (let k = 0; k < mask.length; k++) mask[k] = p[k * 4] > 127 ? 1 : 0; }
+    else if (S.ai.on && S.ai.how === 'free' && S.ai.left > 0) mask = await askForWalls(room, w, h, run);
+    if (run !== S.run) return;
+  } catch (e) {
+    if (run !== S.run) return;
+    toast(e.code === 'site-full' || e.code === 'person-full' ? `${e.message} You can still tap the walls yourself.` : `${e.message} Or tap the walls yourself.`);
+  }
+  S.busy = null;
+  if (mask) room.walls = { w, h, mask }; else { how = 'tap'; mask = new Uint8Array(w * h); }
+  const col = readColours(photo(room.canvas), w, h);
+  if (how === 'ai' && room.cover) mask = mask.map((v, k) => (v && !room.cover[k] ? 1 : 0));
+  const [W, H] = smallSize(room.w, room.h, 960), px = pixels(room.canvas, W, H);
+  S.paint = { of: room.canvas, how, w, h, col, base: mask, taps: [], W, H, px, L: readColours(px, W, H).L };
+  markWalls(); draw(); remember();
+}
+async function askForWalls(room, w, h, run) {
+  S.busy = { t: 'Finding your walls', p: 14, note: 'This is needed once for each photo. After that, every colour is instant.' }; draw();
+  const tick = setInterval(() => { if (!S.busy) return; S.busy.p = Math.min(94, S.busy.p + (94 - S.busy.p) * 0.22); $('.rule')?.style.setProperty('--w', S.busy.p + '%'); }, 1000);
+  try {
+    const [a, b] = smallSize(room.w, room.h, 500), c = newCanvas(a, b), g = c.getContext('2d'); g.imageSmoothingQuality = 'high'; g.drawImage(room.first, 0, 0, a, b);
+    const f = new FormData(), size = askSize(room.w, room.h); f.append('task', 'walls'); f.append('room', await toBlob(c, 0.95), 'room.jpg'); f.append('width', size.w); f.append('height', size.h); f.append('seed', String(1 + Math.floor(Math.random() * 900)));
+    const r = await sendPicture(f); if (run !== S.run) return null;
+    tries.add(1); S.ai.left = tries.left();
+    const px = pixels(room.first, w, h), mask = wallsFrom(pixels(await loadImage(`data:image/jpeg;base64,${r.image}`), w, h), px, readColours(px, w, h));
+    if (!mask) toast('I could not find the walls in this photo. Tap them yourself.');
+    return mask;
+  } finally { clearInterval(tick); if (run === S.run) S.busy = null; }
+}
+function markWalls() {                        // the walls, plus and minus whatever was tapped, with soft edges
+  const p = S.paint, m = p.base.slice();
+  for (const t of p.taps) { t.patch ||= patchAt(p.col, t); for (let k = 0; k < m.length; k++) if (t.patch[k]) m[k] = t.add ? 1 : 0; }
+  const up = new Uint8Array(p.W * p.H); for (let y = 0; y < p.H; y++) { const v = Math.min(p.h - 1, Math.floor(y * p.h / p.H)) * p.w; for (let x = 0; x < p.W; x++) up[y * p.W + x] = m[v + Math.min(p.w - 1, Math.floor(x * p.w / p.W))]; }
+  p.mask = m; p.soft = softEdge(up, p.L, p.W, p.H); p.now = presentColour(p.px, p.soft, p.W * p.H);
+}
+function showPaint(canvas) {
+  const p = S.paint; if (!p || !canvas) return;
+  const c = newCanvas(p.W, p.H), g = c.getContext('2d'), d = g.createImageData(p.W, p.H); d.data.set(p.px);
+  if (p.now) paintOver(d.data, p.W, p.H, p.soft, p.W, p.H, p.now, hexToRgb(S.hex));
+  g.putImageData(d, 0, 0); const o = canvas.getContext('2d'); o.imageSmoothingQuality = 'high'; o.drawImage(c, 0, 0, canvas.width, canvas.height);
+}
+const colourName = () => COLOURS.find(([, h]) => h === S.hex)?.[0] || S.hex.toUpperCase();
+async function usePaint() {
+  const p = S.paint; if (!p?.now) return toast('Tap the wall you want to paint first.');
+  const { canvas, w, h } = S.room, c = newCanvas(w, h), g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(canvas, 0, 0);
+  const d = g.getImageData(0, 0, w, h); paintOver(d.data, w, h, p.soft, p.W, p.H, p.now, hexToRgb(S.hex)); g.putImageData(d, 0, 0);
+  const name = colourName(), blob = await toBlob(c);
+  S.results.unshift({ blob, at: 50, url: URL.createObjectURL(blob), label: `Walls in ${name}`, note: '', paint: S.hex, cover: S.room.cover, parts: [...S.room.parts.filter((t) => !t.endsWith(' walls')), `${name} walls`] }); S.show = 0; go('result');
+}
+function drawPaint(tabs) {
+  const { room, paint: p } = S, on = !!p?.now;
+  layout({
+    stage: S.busy ? `<div class="busy"><b>${esc(S.busy.t)}</b><div class="rule" style="--w:${S.busy.p}%"></div><span>${esc(S.busy.note)}</span></div>` : '', tools: S.busy ? '' : icons.retake,
+    side: `${tabs}<h2>${on || !p ? 'Pick a wall colour' : 'Tap your wall'}</h2><p>${on || !p ? 'Tap a colour and see it on your wall. Tap the photo to leave something out, or to add a door or ceiling.' : 'Tap each wall in the photo. Tap again on anything that should not be painted.'}</p>
+      <div class="paints" role="group" aria-label="Wall colours">${COLOURS.map(([n, h]) => `<button data-hex="${h}" aria-pressed="${S.hex === h}"><i style="background:${h}"></i><span>${n}</span></button>`).join('')}</div>
+      <div class="one"><label for="code">Any other colour</label><div class="anyc"><input type="color" id="anyhex" value="${esc(S.hex)}" aria-label="Choose any colour"><input type="text" id="code" maxlength="7" autocapitalize="characters" spellcheck="false" value="${esc(S.hex.toUpperCase())}" aria-label="Colour code"></div></div>
+      ${p?.taps.length ? '<button class="link" data-a="untap" style="text-align:left">Undo my last tap</button>' : ''}
+      <p class="note small">Every screen shows colours a little differently. Try a small tester pot on the wall before you buy the paint.</p>`,
+    go: `<button class="btn main" data-a="usepaint" ${S.busy || !on ? 'disabled' : ''}>Use this colour</button>`,
+  });
+  const c = putCanvas(room.canvas, room.w, room.h); if (S.busy || !p) return;
+  showPaint(c); c.style.cursor = 'crosshair';
+  c.onclick = (e) => { const r = c.getBoundingClientRect(), x = (e.clientX - r.left) / r.width * p.w, y = (e.clientY - r.top) / r.height * p.h, k = Math.min(p.h - 1, Math.floor(y)) * p.w + Math.min(p.w - 1, Math.floor(x)); p.taps.push({ x, y, add: !p.mask[k] }); markWalls(); draw(); };
+}
+function setHex(h) { S.hex = h.toLowerCase(); document.querySelectorAll('[data-hex]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.hex === S.hex)); if (document.activeElement?.id !== 'code') $('#code').value = S.hex.toUpperCase(); $('#anyhex').value = S.hex; showPaint($('.frame canvas')); }
 
 /* ---------- no AI key yet: make it by hand in Gemini ---------- */
 function byHand() {
@@ -364,13 +442,15 @@ function wireCompare(el) { const i = $('.cmp input', el), c = $('.cmp', el); if 
 
 function drawHome() {
   const has = S.room && !S.sample;
-  app.innerHTML = `<section class="hero"><div class="pitch"><h1>See it in your room before you buy it</h1><p>Take a photo of your room, add a photo of the sofa, TV or AC you like, and see it there at its real size.</p>
+  app.innerHTML = `<section class="hero"><div class="pitch"><h1>See it in your room before you buy it</h1><p>Take a photo of your room. Then try a new sofa, bed, dining table, TV or wall colour in it.</p>
   ${S.shop ? `<div class="shop" style="background:#fff;color:#171a1c"><img src="${esc(S.shop.image)}" alt=""><div><b>${esc(S.shop.name)}</b><br>${esc(S.shop.shop || '')}${S.shop.price ? `, ${esc(S.shop.price)}` : ''}</div></div>` : ''}
   <div class="row"><button class="btn main" data-a="cam">${ICON.cam}Take a photo of my room</button><button class="btn" data-a="up">${ICON.up}Upload a photo</button></div>
   <div class="row" style="gap:4px 22px">${has ? '<button class="link" data-a="cont">Continue with my last room</button>' : ''}<button class="link" data-a="ex">Try it with an example room</button></div></div>
   <div class="demo">${compare('img/room.jpg', 'img/room-sofa.jpg', 'A drawing room with a green sofa added by the app', 'Your room', 'With the sofa', 20)}<p class="cap">Example room. The sofa was added by AI.</p></div></section>
   <section class="under"><div><b>At its real size</b><p class="soft">Mark one thing you know, like a 7 ft door. The app works out how big the product should look in every part of the room.</p></div>
   <div><b>Your room stays yours</b><p class="soft">Only the area around the product changes. Every other part of the picture is your own photo.</p></div>
+  <div><b>New wall colours in a tap</b><p class="soft">See your own walls in any paint colour, with your own light and shadows.</p></div>
+  <div><b>Fill the room step by step</b><p class="soft">Paint the walls, then add the bed, the wardrobe and the wall picture. Everything stays in the same room.</p></div>
   <div><b>Move what you already own</b><p class="soft">Draw a box around the inverter, the TV or the fridge and see it on the other side of the room.</p></div></section>
   <footer class="foot"><span>Your photos are kept on this device${S.ai.on ? `, and sent to ${S.ai.how === 'free' ? 'Cloudflare' : 'Google'}\'s AI only when you ask for a picture` : ''}. We do not store them.</span>${has ? '<button class="link" data-a="wipe">Delete my photos from this device</button>' : ''}</footer>`;
   wireCompare(app);
@@ -416,7 +496,7 @@ function drawRoom() {
     side: `${S.warn ? `<p class="note warn">${S.warn}</p>` : ''}<h2>Mark one thing you know the height of</h2><p>Drag the line so it runs from the <b>top of the door</b> to <b>where it touches the floor</b>. This is how the app gets sizes right.</p>
     <fieldset><legend>What are you marking?</legend><div class="chips">${Object.entries(REFS).map(([k, r]) => `<button data-ref="${k}" aria-pressed="${ref.kind === k}">${r.t}</button>`).join('')}</div></fieldset>
     ${ref.kind === 'own' ? `<div class="one"><label for="refcm">Its height, in ${S.unit === 'in' ? 'inches' : 'centimetres'}</label><input type="number" id="refcm" inputmode="decimal" min="1" value="${unitText(ref.cm)}"></div>` : ''}
-    <button class="link" data-a="noref" style="text-align:left">I cannot see any of these in my photo</button>`,
+    <div><button class="link" data-a="noref" style="text-align:left">I cannot see any of these in my photo</button><br><button class="link" data-a="topaint" style="text-align:left">I only want to try wall colours</button></div>`,
     go: '<button class="btn main" data-a="refok">The line is right</button>',
   });
   putCanvas(room.canvas, W, H);
@@ -431,8 +511,10 @@ function drawRoom() {
 }
 
 function drawItem() {
-  const move = S.mode === 'move', it = S.item;
-  const tabs = `<div class="seg" role="group" aria-label="What do you want to do?"><button data-mode="add" aria-pressed="${!move}" style="flex:1">Add something</button><button data-mode="move" aria-pressed="${move}" style="flex:1">Move something</button></div>`;
+  const move = S.mode === 'move', it = S.item, parts = S.room.parts;
+  const tab = (m, t) => `<button data-mode="${m}" aria-pressed="${S.mode === m}" style="flex:1" ${S.busy ? 'disabled' : ''}>${t}</button>`;
+  const tabs = `<div class="seg three" role="group" aria-label="What do you want to do?">${tab('add', 'Add an item')}${tab('paint', 'Paint walls')}${tab('move', 'Move an item')}</div>${parts.length ? `<p class="note small">Already in this room: ${esc(parts.join(', '))}. <button class="link" data-a="fresh" style="min-height:0;padding:0">Start again from my own photo</button></p>` : ''}`;
+  if (S.mode === 'paint') return drawPaint(tabs);
   if (move) {
     const f = it.from, W = S.room.w, H = S.room.h;
     layout({ stage: '', tools: icons.retake, side: `${tabs}<h2>Draw the box around it</h2><p>Drag the corners so the box holds the whole thing you want to move, with its cables and anything below it.</p>
@@ -455,7 +537,7 @@ function drawItem() {
       <p class="small soft" id="sizehint">${it.typedW ? `${sizeText(it.wCm)} wide.` : 'This is only a usual size. Type the real one from the shop.'}</p>
       <fieldset><legend>Where does it go?</legend><div class="seg"><button data-mount="floor" aria-pressed="${it.mount === 'floor'}" style="flex:1">On the floor</button><button data-mount="wall" aria-pressed="${it.mount === 'wall'}" style="flex:1">On the wall</button></div></fieldset>
       <div class="one"><label for="have">Will it fit? Type the width of your space (optional)</label><input type="number" id="have" inputmode="decimal" min="1" step="any" placeholder="Measured with a tape, in ${u === 'in' ? 'inches' : 'cm'}" value="${S.haveCm ? unitText(S.haveCm) : ''}"></div><div id="fit">${fitHtml}</div>
-      ${it.plain ? `<div class="one"><label for="tune">Tidy the edges</label><input class="tune" type="range" id="tune" min="0" max="100" value="${it.strength}"></div>` : ''}` : '<h2>What would you like to see?</h2><p>Add the product photo first. Then type its width, so it appears at its real size.</p>'}`,
+      ${it.plain ? `<div class="one"><label for="tune">Tidy the edges</label><input class="tune" type="range" id="tune" min="0" max="100" value="${it.strength}"></div>` : ''}` : '<h2>What would you like to see?</h2><p>Anything you have a photo of: a sofa, bed, dining table, wardrobe, wall picture, TV, AC or fridge. Add its photo, then type its width, so it appears at its real size.</p>'}`,
     go: have ? '<button class="btn main" data-a="itemok">Put it in my room</button>' : '',
   });
   if (!have) { const f = $('.frame'); f.style.maxWidth = '620px'; return; }
@@ -519,17 +601,19 @@ function drawPlace() {
 
 async function drawResult() {
   const r = S.results[S.show], { w, h } = S.room; over = null;
-  S.room.url ||= URL.createObjectURL(S.room.blob ||= await toBlob(S.room.canvas, 0.93));
+  S.room.url ||= URL.createObjectURL(S.room.blob ||= await toBlob(S.room.first, 0.93));
   if (S.step !== 'result') return;
   const s = S.shop && r.slug === S.shop.slug ? S.shop : null, more = ready('place') || products.some((x) => x.slug === r.slug), num = (s?.whatsapp || '').replace(/\D/g, '');
   layout({
     stage: compare(S.room.url, r.url, r.label, 'Before', 'After', r.at ?? 50),
-    side: `<h2>${esc(r.label)}</h2>${r.note ? `<p class="note warn">${esc(r.note)}</p>` : '<p>Drag across the picture to compare. Everything away from the item is still your own photo.</p>'}
+    side: `<h2>${esc(r.label)}</h2>${r.note ? `<p class="note warn">${esc(r.note)}</p>` : `<p>Drag across the picture to compare. ${r.paint ? 'The light and shadows are from your own photo.' : 'Everything away from the item is still your own photo.'}</p>`}
       ${r.sample ? '<p class="small soft">Example picture, made earlier by AI.</p>' : ''}
       ${S.results.length > 1 ? `<div><b>Your pictures</b><div class="strip" style="margin-top:8px">${S.results.map((x, i) => `<button data-show="${i}" aria-pressed="${i === S.show}" aria-label="${esc(x.label)}"><img src="${x.url}" alt=""></button>`).join('')}</div></div>` : ''}
       <div class="row"><button class="btn" data-a="save">Save picture</button>${canShare(r.blob) ? '<button class="btn" data-a="share">Share</button>' : ''}</div>
-      <p class="note small">${r.quick ? 'This is a quick view to help you imagine it. Light and angle are simple, and size is close, not exact.' : 'This is an AI picture to help you imagine it. Small details may differ, so check the shop\'s photo. Colour and size are close, not exact.'} Measure with a tape before you buy.</p>`,
-    go: `${num ? `<a class="btn main" target="_blank" rel="noopener" href="https://wa.me/${num}?text=${encodeURIComponent(`Hi, I saw the ${s.name} in my room with Room Studio and I am interested.`)}">Ask the shop on WhatsApp</a>` : ''}${more ? `<button class="btn ${num ? '' : 'main'}" data-a="again">Try another place</button>` : ''}<button class="btn ${num || more ? '' : 'main'}" data-a="another">Try another product</button>`,
+      ${r.parts?.length > 1 ? `<p class="small soft">In this picture: ${esc(r.parts.join(', '))}.</p>` : ''}
+      <p class="note small">${r.paint ? 'This is your own photo with only the wall colour changed. Every screen shows colours a little differently, so try a small tester pot before you buy the paint.' : r.quick ? 'This is a quick view to help you imagine it. Light and angle are simple, and size is close, not exact.' : 'This is an AI picture to help you imagine it. Small details may differ, so check the shop\'s photo. Colour and size are close, not exact.'}${r.paint ? '' : ' Measure with a tape before you buy.'}</p>`,
+    go: `${num ? `<a class="btn main" target="_blank" rel="noopener" href="https://wa.me/${num}?text=${encodeURIComponent(`Hi, I saw the ${s.name} in my room with Room Studio and I am interested.`)}">Ask the shop on WhatsApp</a>` : ''}<button class="btn ${num ? '' : 'main'}" data-a="stay">${r.paint ? 'Put something in this room' : 'Add something else to this room'}</button>
+      <div class="pair">${r.paint ? '<button class="btn" data-a="recolour">Try another colour</button>' : `${more ? '<button class="btn" data-a="again">Another place</button>' : ''}<button class="btn" data-a="another">Another product</button>`}</div>`,
   });
   fitFrame(w, h); wireCompare(app);
 }
@@ -545,12 +629,24 @@ const act = {
   refok: () => { S.ref.guess = false; S.ref.touched = true; afterRoom(); },
   itemok: () => { if (!(S.item.wCm >= 5 && S.item.wCm <= 800 && S.item.hCm >= 5 && S.item.hCm <= 500)) return toast('Please check the width and height. One of them does not look right.'); S.moved = false; S.run++; findSpots(); go('place'); },
   moveok: () => { finishMove(); S.moved = false; findSpots(); go('place'); },
+  topaint: () => { go('item'); startPaint(); },
+  usepaint: usePaint, untap: () => { S.paint.taps.pop(); markWalls(); draw(); },
+  recolour: () => { S.step = 'item'; go('item'); startPaint(); },
+  stay: async () => {                          // carry on from the picture on screen, so a room can be filled step by step
+    try {
+      const r = S.results[S.show], c = newCanvas(S.room.w, S.room.h); c.getContext('2d', { willReadFrequently: true }).drawImage(await loadImage(r.url), 0, 0, S.room.w, S.room.h);
+      S.room.canvas = c; S.room.parts = r.parts || [r.label]; S.room.cover = r.cover || null; Object.assign(S, { mode: 'add', item: null, place: null, haveCm: null }); toItem();
+    } catch { toast('That picture could not be opened again.'); }
+  },
+  fresh: () => { S.room.canvas = S.room.first; S.room.parts = []; S.room.cover = null; if (S.mode === 'paint') startPaint(); else if (S.mode === 'move') startMove(); else draw(); },
   real: makeReal,
   quick: async () => { try { await saveFile(await toBlob(quickCanvas()), 'room-quick-view.jpg'); } catch (e) { sorrySave(e); } },
   save: async () => { try { await saveFile(S.results[S.show].blob, 'my-room.jpg'); } catch (e) { sorrySave(e); } },
   share: async () => { try { await navigator.share({ files: [new File([S.results[S.show].blob], 'my-room.jpg', { type: 'image/jpeg' })], text: 'What do you think?' }); } catch (e) { if (e.name !== 'AbortError') toast('Sharing did not work. Save the picture and send it yourself.'); } },
-  another: () => { S.mode = 'add'; S.item = null; S.haveCm = null; go('item'); },
+  another: () => { S.mode = 'add'; S.item = null; S.haveCm = null; toItem(); },
 };
+// sizes need the measuring line, which someone who came only for paint has not set yet
+function toItem() { if (S.ref?.touched) return go('item'); go('room'); toast('First mark one thing you know the height of, so sizes come out right.'); }
 const sorrySave = (e) => toast(e?.message?.startsWith('Saving') ? e.message : 'The picture was not saved.');
 function afterRoom() { if (S.shop && !S.item) return useProduct(S.shop).then(() => { S.step = 'room'; go('item'); }); go('item'); }
 app.addEventListener('click', (e) => {
@@ -561,7 +657,8 @@ app.addEventListener('click', (e) => {
   if (d.spot) { S.moved = false; useSpot(+d.spot); draw(); }
   if (d.show) { S.show = +d.show; draw(); }
   if (d.prod) useProduct(products.find((p) => p.slug === d.prod));
-  if (d.mode && d.mode !== S.mode) { if (d.mode === 'move') startMove(); else { S.mode = 'add'; S.item = null; S.place = null; draw(); } }
+  if (d.mode && d.mode !== S.mode) { S.run++; if (d.mode === 'paint') startPaint(); else if (d.mode === 'move') startMove(); else { S.mode = 'add'; S.item = null; S.place = null; if (S.ref?.touched) draw(); else toItem(); } }
+  if (d.hex) setHex(d.hex);
   if (d.mount) { S.item.mount = d.mount; draw(); }
   if (d.unit) { S.unit = d.unit; draw(); }
   if (d.kind) { const it = S.item, k = KINDS[d.kind]; it.kind = d.kind; it.mount = k.m; if (!it.typedW) { it.wCm = k.w * 2.54; if (!it.typedH) it.hCm = clamp(it.wCm * it.cut.height / it.cut.width, 5, 500); } draw(); }
@@ -569,6 +666,8 @@ app.addEventListener('click', (e) => {
 let tuneTimer;
 app.addEventListener('input', (e) => {
   const { id, value } = e.target, v = parseFloat(value), it = S.item;
+  if (id === 'anyhex') setHex(value);
+  if (id === 'code' && hexToRgb(value)) setHex(value.startsWith('#') ? value : `#${value}`);
   if (id === 'refcm' && v > 0) { S.ref.cm = toCm(v); over?.paint(); }
   if (id === 'mname') it.name = value;
   if (id === 'wv' && v > 0) { it.wCm = toCm(v); it.typedW = true; if (!it.typedH) { it.hCm = clamp(it.wCm * it.cut.height / it.cut.width, 5, 500); $('#hv').value = unitText(it.hCm); } $('#sizehint').textContent = `${sizeText(it.wCm)} wide.`; refit(); }
@@ -591,7 +690,7 @@ new MutationObserver(badge).observe(document.documentElement, { childList: true,
     const old = await keep.get();
     if (old?.room && !S.room) {
       const p = await readPhoto(new File([old.room], 'room.jpg', { type: 'image/jpeg' }), { fitRatio: true });
-      if (!S.room) { useRoom(p); S.ref = old.ref; S.results = (old.results || []).map((r) => ({ ...r, url: URL.createObjectURL(r.blob) })); }
+      if (!S.room) { useRoom(p); S.ref = old.ref; S.room.walls = old.walls || null; S.results = (old.results || []).map((r) => ({ ...r, url: URL.createObjectURL(r.blob) })); }
     }
   } catch { /* nothing saved */ }
   if (S.step === 'home') draw();

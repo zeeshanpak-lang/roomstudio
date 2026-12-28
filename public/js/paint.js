@@ -1,7 +1,8 @@
-// Trying paint colours. Runs on the customer's own device: no AI, no limit, exact colours.
+// Trying paint colours. The free AI marks the walls once for each photo. Everything after that runs on
+// the customer's own device, so every colour is instant, exact and free.
 //
-// findArea marks everything that belongs with the tapped points (a wall, a ceiling, a door).
-// softEdge lines the mark up with the real edges in the photo.
+// wallsFrom reads the AI's marked picture and lines it up with the real edges in the customer's photo.
+// patchAt marks one even area around a tapped point, to add something or to leave it out.
 // paintOver changes the colour and keeps the photo's own light, shadows and texture.
 
 const lin = Float32Array.from({ length: 256 }, (_, i) => { const v = i / 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; });
@@ -36,133 +37,107 @@ function roughness({ W, H, L, A, B }) {
   return e;
 }
 
-// add and skip are lists of points { x, y }. spread is how far the colour may drift from the tapped point.
-export function findArea(col, add, skip = [], { spread = 1, edge = 7 } = {}) {
-  const { W, H, L, A, B } = col, n = W * H, rough = (col.rough ||= roughness(col));
-  const mask = new Uint8Array(n); if (!add.length) return mask;
-  const at = (p) => Math.min(H - 1, Math.max(0, Math.round(p.y))) * W + Math.min(W - 1, Math.max(0, Math.round(p.x)));
-  const mean = (p) => { let l = 0, a = 0, b = 0, c = 0; const cx = Math.round(p.x), cy = Math.round(p.y); for (let y = cy - 3; y <= cy + 3; y++) for (let x = cx - 3; x <= cx + 3; x++) if (x >= 0 && y >= 0 && x < W && y < H) { const k = y * W + x; l += L[k]; a += A[k]; b += B[k]; c++; } return [l / c, a / c, b / c]; };
-  const refs = add.map(mean);
-  const near = (k) => refs.some(([l, a, b]) => { const dl = L[k] - l, dc = Math.hypot(A[k] - a, B[k] - b); return dc < 11 * spread && dl > -42 * spread && dl < 26 * spread; });
-  // cost from the nearest "paint" tap against cost from the nearest "leave out" tap
-  const cost = new Float32Array(n).fill(Infinity), owner = new Uint8Array(n), Q = 1024, buckets = Array.from({ length: Q }, () => []);
+// Grows from two sets of starting pixels at once: 1 = paint, 2 = leave alone. They meet on the strongest edge between them.
+function grow(rough, W, H, start, may) {
+  const n = W * H, cost = new Float32Array(n).fill(Infinity), owner = new Uint8Array(n), Q = 1024, buckets = Array.from({ length: Q }, () => []);
   let left = 0; const push = (k, c, o) => { cost[k] = c; owner[k] = o; buckets[Math.floor(c * 4) % Q].push(k, c); left++; };
-  add.forEach((p) => push(at(p), 0, 1)); skip.forEach((p) => push(at(p), 0, 2));
+  for (let k = 0; k < n; k++) if (start[k]) push(k, 0, start[k]);
   for (let b = 0; left > 0; b = (b + 1) % Q) {
     const list = buckets[b];
     for (let i = 0; i < list.length; i += 2) {
       const k = list[i], c = list[i + 1]; left--; if (c > cost[k]) continue;
       const x = k % W, o = owner[k];
       for (const m of [x > 0 ? k - 1 : -1, x < W - 1 ? k + 1 : -1, k - W, k + W]) {
-        if (m < 0 || m >= n) continue;
-        if (o === 1 && (rough[m] > edge || !near(m))) continue;
+        if (m < 0 || m >= n || (may && !may(m, o))) continue;
         const v = Math.fround(c + 0.02 + Math.min(200, rough[m] * rough[m] * 0.6)); // same precision as cost, or good steps get thrown away
         if (v < cost[m]) push(m, v, o);
       }
     }
     list.length = 0;
   }
-  for (let k = 0; k < n; k++) mask[k] = owner[k] === 1 ? 1 : 0;
-  return tidy(mask, W, H, skip.map(at));
+  return owner;
 }
 
-// Fill small marks inside the wall (stains, nail holes) and drop specks. Switches and pictures stay unpainted.
-function tidy(mask, W, H, keepOut) {
-  const n = W * H, seen = new Uint8Array(n), small = n * 0.0006, out = mask.slice();
-  for (let s = 0; s < n; s++) {
-    if (seen[s]) continue;
-    const v = mask[s], st = [s], all = []; seen[s] = 1; let edge = false;
-    while (st.length) {
-      const k = st.pop(), x = k % W; all.push(k); if (x === 0 || x === W - 1 || k < W || k >= n - W) edge = true;
-      for (const m of [x > 0 ? k - 1 : -1, x < W - 1 ? k + 1 : -1, k - W, k + W]) if (m >= 0 && m < n && !seen[m] && mask[m] === v) { seen[m] = 1; st.push(m); }
-    }
-    if (all.length < small && (v || !edge) && !keepOut.some((k) => all.includes(k))) for (const k of all) out[k] = v ? 0 : 1;
-  }
-  return grow1(out, W, H);
-}
-// the search stops just before an edge, so bring the mark back out to it
-function grow1(m, W, H) {
-  let a = m; for (let r = 0; r < 2; r++) { const o = a.slice(); for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const k = y * W + x; if (!a[k] && ((x && a[k - 1]) || (x < W - 1 && a[k + 1]) || (y && a[k - W]) || (y < H - 1 && a[k + W]))) o[k] = 1; } a = o; }
+// Shrinks a mark by r pixels. The edge of the photo does not count as an edge.
+function shrink(m, W, H, r) {
+  let a = m; for (let q = 0; q < r; q++) { const o = a.slice(); for (let k = 0; k < a.length; k++) { const x = k % W; if (a[k] && ((x && !a[k - 1]) || (x < W - 1 && !a[k + 1]) || (k >= W && !a[k - W]) || (k < a.length - W && !a[k + W]))) o[k] = 0; } a = o; }
   return a;
 }
 
-// A guess at the walls, so most people do not have to tap at all: the biggest even areas above the floor.
-export function guessWalls(col, floorY) {
-  const { W, H } = col, top = H * 0.12, end = Math.max(H * 0.35, Math.min(floorY, H * 0.8)), pts = [];
-  for (let j = 0; j < 6; j++) for (let i = 0; i < 10; i++) pts.push({ x: (i + 0.5) / 10 * W, y: top + (j + 0.5) / 6 * (end - top) });
-  const rough = (col.rough ||= roughness(col)), calm = pts.filter((p) => { const k = Math.round(p.y) * W + Math.round(p.x); return rough[k] < 3; });
-  const found = [], taken = new Uint8Array(W * H);
-  for (const p of calm) {
-    const k = Math.round(p.y) * W + Math.round(p.x); if (taken[k]) continue;
-    const m = findArea(col, [p]); let c = 0; for (let i = 0; i < m.length; i++) if (m[i]) { c++; taken[i] = 1; }
-    found.push({ p, c, l: col.L[k], a: col.A[k], b: col.B[k] });
+// ai is the picture in which the free AI painted every wall magenta. Both pictures are W x H here.
+export function wallsFrom(ai, photo, col) {
+  const { W, H, L, A, B } = col, n = W * H, rough = (col.rough ||= roughness(col));
+  const pink = (p, i) => { const r = p[i], g = p[i + 1], b = p[i + 2]; return Math.min(r - g, (b - g) * 1.6) / Math.max(r, b, 30); };
+  const seen = new Uint8Array(n); let c = 0; for (let k = 0; k < n; k++) if (pink(ai, k * 4) > 0.42) { seen[k] = 1; c++; }
+  if (c < n * 0.02) return null;                            // no wall found
+  const wall = lineUp(dropSpecks(seen, W, H, 0.003), rough, W, H);
+  // Near the outline the AI can still be a few pixels off. There, "leave alone" only counts if the photo
+  // really looks different from the wall beside it. The rest is settled by the strongest edge.
+  const inner = shrink(wall, W, H, 4), other = wall.map((v) => 1 - v), near = shrink(other, W, H, 1), deep = shrink(other, W, H, 9);
+  const part = (v) => { const t = new Float32Array(n); for (let k = 0; k < n; k++) if (inner[k]) t[k] = v ? v[k] : 1; return blur(blur(t, W, H, 9), W, H, 9); };
+  const w = part(null), l = part(L), a = part(A), b = part(B), start = new Uint8Array(n);
+  for (let k = 0; k < n; k++) {
+    if (inner[k]) start[k] = 1;
+    else if (deep[k]) start[k] = 2;
+    else if (near[k] && w[k] > 0.004) { const dl = Math.abs(L[k] - l[k] / w[k]), dc = Math.hypot(A[k] - a[k] / w[k], B[k] - b[k] / w[k]); if (dl * 0.5 + dc * 1.3 > 10) start[k] = 2; }
   }
-  found.sort((x, y) => y.c - x.c); if (!found.length || found[0].c < W * H * 0.03) return [];
-  const main = found[0];
-  const add = found.filter((f) => f.c > W * H * 0.012 && Math.hypot(f.a - main.a, f.b - main.b) < 9 && Math.abs(f.l - main.l) < 30).slice(0, 5).map((f) => f.p);
-  return add;
+  const o = grow(rough, W, H, start);
+  return straighten(fill(dropSpecks(o.map((v) => (v === 1 ? 1 : 0)), W, H, 0.0015), W, H, 0.00025), W, H);
+}
+const straighten = (m, W, H) => { const t = blur(blur(Float32Array.from(m), W, H, 2), W, H, 2); return m.map((_, k) => (t[k] > 0.5 ? 1 : 0)); };
+
+// What a newly added item covers, so the wall behind it is not painted later. Its shadow on the wall does not count.
+export function coveredBy(before, after) {
+  const { W, H } = after, n = W * H, start = new Uint8Array(n);
+  for (let k = 0; k < n; k++) { const dl = after.L[k] - before.L[k], dc = Math.hypot(after.A[k] - before.A[k], after.B[k] - before.B[k]); start[k] = dc > 8 || dl > 12 || dl < -30 ? 2 : dc < 3.5 && Math.abs(dl) < 6 ? 1 : 0; }
+  const o = grow((after.rough ||= roughness(after)), W, H, start);
+  return straighten(dropSpecks(o.map((v) => (v === 2 ? 1 : 0)), W, H, 0.0006), W, H);
 }
 
-// Where the wall meets the ceiling: the best chain of straight lines across the photo. It can follow an edge
-// that is almost invisible, because it looks at the whole width at once. Returns null if no ceiling shows.
-export function guessCeiling(col, floorY) {
-  const { W, H, L, A, B } = col, end = Math.round(Math.min(H * 0.6, floorY * 0.75)), S = 20, N = Math.floor((W - 1) / S), D = 15, G = 2 * D + 1, bend = 6, tilt = 0.8;
-  const step = new Float32Array(W * end);
-  const sums = [L, A, B].map((c) => { const t = new Float32Array(W * (H + 1)); for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) t[(y + 1) * W + x] = t[y * W + x] + c[y * W + x]; return t; });
-  const mean = (t, x, y0, y1) => { y0 = Math.max(0, y0); y1 = Math.min(H, y1); return (t[y1 * W + x] - t[y0 * W + x]) / (y1 - y0); };
-  for (let y = 9; y < end; y++) for (let x = 0; x < W; x++) {
-    // the change must also hold further away, or it is only a fan blade, a cable or a curtain rod
-    const gap = (u, d) => { const [l, a, b] = sums.map((t) => mean(t, x, y - 1 - u - 7, y - 1 - u) - mean(t, x, y + 2 + d, y + 9 + d)); return Math.hypot(l * 0.8, a * 1.5, b * 1.5); };
-    step[y * W + x] = Math.sqrt(Math.min(16, gap(0, 0), y > 26 ? gap(14, 0) : 99, gap(0, 14))) - 0.9;
-  }
-  // best[y][tilt]: highest score of a chain that ends at height y with this tilt
-  let best = new Float32Array(end * G).fill(-1e9); const back = [];
-  for (let y = 4; y < end; y++) for (let g = 0; g < G; g++) best[y * G + g] = 0;
-  for (let i = 0; i < N; i++) {
-    const next = new Float32Array(end * G).fill(-1e9), from = new Int16Array(end * G), any = new Float32Array(end).fill(-1e9), who = new Int16Array(end);
-    for (let y = 4; y < end; y++) for (let g = 0; g < G; g++) if (best[y * G + g] > any[y]) { any[y] = best[y * G + g]; who[y] = g; }
-    for (let y = 4; y < end; y++) for (let g = 0; g < G; g++) {
-      const y1 = y + g - D; if (y1 < 4 || y1 >= end) continue;
-      let v = best[y * G + g], f = g; const near = Math.max(g ? best[y * G + g - 1] : -1e9, g < G - 1 ? best[y * G + g + 1] : -1e9) - tilt;
-      if (near > v) { v = near; f = g && best[y * G + g - 1] - tilt === near ? g - 1 : g + 1; }
-      if (any[y] - bend > v) { v = any[y] - bend; f = who[y]; }
-      let c = 0; for (let s = 0; s < S; s += 2) c += step[Math.round(y + (g - D) * s / S) * W + i * S + s];
-      v += c / 10; if (v > next[y1 * G + g]) { next[y1 * G + g] = v; from[y1 * G + g] = f; }
+// The AI returns the room very slightly moved and stretched. Find the small shift and stretch that puts
+// the outline of its walls on real edges in the photo.
+function lineUp(m, rough, W, H) {
+  const pts = []; for (let y = 2; y < H - 2; y++) for (let x = 2; x < W - 2; x++) { const k = y * W + x; if (m[k] && (!m[k - 1] || !m[k + 1] || !m[k - W] || !m[k + W])) pts.push(x - W / 2, y - H / 2); }
+  const step = Math.max(1, Math.floor(pts.length / 2 / 2500)) * 2, sharp = Float32Array.from(rough, (v) => Math.min(9, v)), t = { x: 0, y: 0, sx: 1, sy: 1 };
+  for (const [R, move, size] of [[6, 6, 0.012], [6, 3, 0.006], [3, 2, 0.004], [1, 1, 0.002]]) {
+    const map = blur(blur(sharp, W, H, R), W, H, R);
+    const score = (q) => { let v = 0; for (let i = 0; i < pts.length; i += step) { const x = Math.round(pts[i] * q.sx + W / 2 + q.x), y = Math.round(pts[i + 1] * q.sy + H / 2 + q.y); if (x >= 0 && y >= 0 && x < W && y < H) v += map[y * W + x]; } return v; };
+    let now = score(t);
+    for (let again = 0; again < 12; again++) {
+      let better = false;
+      for (const [key, d] of [['x', move], ['y', move], ['sx', size], ['sy', size]]) for (const g of [d, -d]) {
+        const q = { ...t, [key]: t[key] + g }; if (Math.abs(q.x) > W * 0.03 || Math.abs(q.y) > H * 0.03 || Math.abs(q.sx - 1) > 0.045 || Math.abs(q.sy - 1) > 0.045) continue;
+        const v = score(q); if (v > now * 1.0005) { now = v; Object.assign(t, q); better = true; }
+      }
+      if (!better) break;
     }
-    back.push(from); best = next;
   }
-  let at = 0; for (let k = 1; k < best.length; k++) if (best[k] > best[at]) at = k;
-  if (best[at] / N < 0.4) return null;
-  const ys = []; let y = Math.floor(at / G), g = at % G;
-  for (let i = N - 1; i >= 0; i--) { ys[i + 1] = y; const f = back[i][y * G + g]; y -= g - D; g = f; } ys[0] = y;
-  const pts = ys.map((v, i) => ({ x: i === N ? W : i * S, y: v })), keep = [0, pts.length - 1];
-  // reduce to the corners that matter, four at most
-  while (keep.length < 4) {
-    let far = 5, who = -1;
-    for (let q = 0; q + 1 < keep.length; q++) { const p = pts[keep[q]], r = pts[keep[q + 1]]; for (let i = keep[q] + 1; i < keep[q + 1]; i++) { const d = Math.abs(p.y + (r.y - p.y) * (pts[i].x - p.x) / (r.x - p.x) - pts[i].y); if (d > far) { far = d; who = i; } } }
-    if (who < 0) break; keep.push(who); keep.sort((m, n) => m - n);
-  }
-  const line = keep.map((i) => ({ ...pts[i] })); line.score = best[at] / N;
-  // second pass: slide each corner until the line sits on the sharpest part of the edge
-  const thin = (x, y) => { y = Math.round(y); if (y < 6 || y > H - 8) return 0; const [l, a, b] = sums.map((t) => mean(t, x, y - 5, y) - mean(t, x, y + 1, y + 6)); return Math.min(3.5, Math.hypot(l * 0.8, a * 1.5, b * 1.5)); };
-  const total = () => { let v = 0; for (let x = 2; x < W; x += 3) v += thin(x, lineAt(line, x)); return v; };
-  for (let r = 16, now = total(); r >= 1; r = r > 1 ? r >> 1 : 0) for (let again = 0; again < 6; again++) {
-    let better = false;
-    line.forEach((p, i) => { for (const [dx, dy] of [[0, r], [0, -r], [r, 0], [-r, 0], [r, r], [-r, -r], [r, -r], [-r, r]]) {
-      if (dx && (i === 0 || i === line.length - 1 || p.x + dx < line[i - 1].x + 20 || p.x + dx > line[i + 1].x - 20)) continue;
-      const ox = p.x, oy = p.y; p.x += dx; p.y += dy; const v = p.y < 3 || p.y > end ? -1 : total(); if (v > now + 0.01) { now = v; better = true; } else { p.x = ox; p.y = oy; }
-    } });
-    if (!better) break;
-  }
-  return line;
+  const o = new Uint8Array(W * H);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const u = Math.round((x - W / 2 - t.x) / t.sx + W / 2), v = Math.round((y - H / 2 - t.y) / t.sy + H / 2); o[y * W + x] = m[Math.min(H - 1, Math.max(0, v)) * W + Math.min(W - 1, Math.max(0, u))]; }
+  return o;
 }
-export const lineAt = (line, x) => { let i = 0; while (i < line.length - 2 && x > line[i + 1].x) i++; const p = line[i], q = line[i + 1]; return p.y + (q.y - p.y) * (x - p.x) / Math.max(1e-6, q.x - p.x); };
-// line points are fractions of the photo, so they fit any size of mask
-export function cutAbove(soft, W, H, line) {
-  const l = line.map((p) => ({ x: p.x * W, y: p.y * H }));
-  for (let x = 0; x < W; x++) { const y0 = lineAt(l, x + 0.5); for (let y = 0; y < Math.min(H, y0 + 2); y++) soft[y * W + x] *= Math.min(1, Math.max(0, y + 1 - y0)); }
-  return soft;
+
+// One even area around a tapped point, for adding a door or a ceiling, or for leaving something out.
+export function patchAt(col, p) {
+  const { W, H, L, A, B } = col, rough = (col.rough ||= roughness(col)), cx = Math.min(W - 1, Math.max(0, Math.round(p.x))), cy = Math.min(H - 1, Math.max(0, Math.round(p.y)));
+  let l = 0, a = 0, b = 0, c = 0; for (let y = Math.max(0, cy - 3); y <= Math.min(H - 1, cy + 3); y++) for (let x = Math.max(0, cx - 3); x <= Math.min(W - 1, cx + 3); x++) { const k = y * W + x; l += L[k]; a += A[k]; b += B[k]; c++; }
+  l /= c; a /= c; b /= c; const start = new Uint8Array(W * H); start[cy * W + cx] = 1;
+  const o = grow(rough, W, H, start, (k) => { const dl = L[k] - l; return rough[k] < 7 && dl > -38 && dl < 24 && Math.hypot(A[k] - a, B[k] - b) < 10; });
+  return widen(fill(o, W, H), W, H, 2);
 }
+function dropSpecks(m, W, H, share) { const inv = fill(m.map((v) => 1 - v), W, H, share, true); return inv.map((v) => 1 - v); }
+// fill small marks inside an area: stains, nail holes, a door's carving
+function fill(mask, W, H, share = 0.0012, atEdge = false) {
+  const n = W * H, seen = new Uint8Array(n), out = mask.slice();
+  for (let s = 0; s < n; s++) {
+    if (seen[s] || mask[s]) continue;
+    const st = [s], all = []; seen[s] = 1; let edge = false;
+    while (st.length) { const k = st.pop(), x = k % W; all.push(k); if (x === 0 || x === W - 1 || k < W || k >= n - W) edge = true; for (const m of [x > 0 ? k - 1 : -1, x < W - 1 ? k + 1 : -1, k - W, k + W]) if (m >= 0 && m < n && !seen[m] && !mask[m]) { seen[m] = 1; st.push(m); } }
+    if ((atEdge || !edge) && all.length < n * share) for (const k of all) out[k] = 1;
+  }
+  return out;
+}
+const widen = (m, W, H, r) => shrink(m.map((v) => 1 - v), W, H, r).map((v) => 1 - v);
 
 // Guided filter: a soft mask, 0 to 1, whose edges follow the edges in the photo.
 export function softEdge(mask, L, W, H, R = 4, eps = 6) {
@@ -202,3 +177,12 @@ export function paintOver(px, W, H, soft, mw, mh, now, rgb) {
   }
   return px;
 }
+
+// A size the picture service accepts, with almost exactly the shape of the photo.
+export function askSize(w, h) {
+  let best = null;
+  for (let a = 704; a <= 1456; a += 16) { const b = Math.round(a * h / w / 16) * 16, area = a * b; if (b < 512 || area < 880000 || area > 1060000) continue; const e = Math.abs(Math.log(a / b * h / w)); if (!best || e < best.e + 1e-4) best = { w: a, h: b, e }; }
+  return best || { w: 1024, h: 1024 };
+}
+
+export const COLOURS = [['White', '#f4f2ec'], ['Off white', '#ebe3d2'], ['Cream', '#efdfba'], ['Beige', '#d8c4a2'], ['Light grey', '#cdcfcc'], ['Grey', '#9a9d9b'], ['Mint', '#bddfcc'], ['Sage green', '#a5b597'], ['Olive', '#7c8156'], ['Sky blue', '#b9d5e5'], ['Blue grey', '#7d94a5'], ['Navy', '#2f4159'], ['Blush pink', '#edcdc8'], ['Peach', '#f1c1a2'], ['Terracotta', '#c26d4d'], ['Lavender', '#cbc3dd'], ['Mustard', '#d8a340'], ['Charcoal', '#4a4c4f']];
