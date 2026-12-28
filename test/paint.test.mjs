@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readColours, wallsFrom, coveredBy, patchAt, softEdge, presentColour, paintOver, askSize, hexToRgb, COLOURS } from '../public/js/paint.js';
+import { readColours, wallsFrom, coveredBy, wallsFromTaps, patchAt, softEdge, presentColour, paintOver, askSize, hexToRgb, COLOURS } from '../public/js/paint.js';
 const W = 240, H = 180, paint = (f) => { const p = new Uint8ClampedArray(W * H * 4); for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const c = f(x, y), i = (y * W + x) * 4; p[i] = c[0]; p[i + 1] = c[1]; p[i + 2] = c[2]; p[i + 3] = 255; } return p; };
 const noise = (x, y) => ((x * 7 + y * 13) % 5) - 2;
 // ceiling to y 40, wall to y 130, floor below, a door at x 150 to 185
@@ -25,3 +25,4 @@ test('what an added item covers is known, its shadow is not counted', () => {
 test('tapping marks one even area', () => { const m = patchAt(readColours(paint(room), W, H), { x: 167, y: 100 }); assert.ok(m[100 * W + 167]); assert.ok(!m[100 * W + 60]); assert.ok(!m[20 * W + 60]); });
 test('the AI is asked for the shape of the photo', () => { for (const [a, b] of [[1552, 1164], [1200, 1600], [1600, 900], [1600, 1067], [900, 1600], [1600, 686]]) { const s = askSize(a, b); assert.ok(s.w % 16 === 0 && s.h % 16 === 0 && s.w * s.h <= 1060000, JSON.stringify(s)); assert.ok(Math.abs(s.w / s.h / (a / b) - 1) < 0.02, `${a}x${b} ${JSON.stringify(s)}`); } });
 test('every ready colour is a real code', () => { assert.ok(COLOURS.every(([n, h]) => n && hexToRgb(h))); assert.equal(hexToRgb('red'), null); });
+test('without the AI, a tap on the wall and one on the ceiling are enough', () => { const m = wallsFromTaps(readColours(paint(room), W, H), [{ x: 60, y: 90, add: true }, { x: 60, y: 15, add: false }]); assert.ok(share(m) > 0.95, String(share(m))); assert.equal(wallsFromTaps(readColours(paint(room), W, H), []).reduce((a, b) => a + b, 0), 0); });

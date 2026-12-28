@@ -3,7 +3,7 @@ import { cutPlainBackground } from './cutout.js';
 import { checkPicture, blendMask, squareMask, photoWarning } from './verify.js';
 import { buildPrompt } from './prompts.js';
 import { fillFromBeside } from './patch.js';
-import { readColours, wallsFrom, coveredBy, patchAt, softEdge, presentColour, paintOver, askSize, hexToRgb, COLOURS } from './paint.js';
+import { readColours, wallsFrom, coveredBy, wallsFromTaps, patchAt, softEdge, presentColour, paintOver, askSize, hexToRgb, COLOURS } from './paint.js';
 import { newCanvas, loadImage, readPhoto, pixels, toBlob, toBase64, saveFile, canShare, keep } from './photo.js';
 
 const $ = (s, el = document) => el.querySelector(s);
@@ -292,7 +292,8 @@ async function sendPicture(form) {             // mobile connections drop now an
     try { r = await fetch('ai/picture', { method: 'POST', body: form, signal: AbortSignal.timeout?.(60000) }); } catch { if (i === 2) throw Object.assign(new Error('The connection dropped. Please check your internet and try again.'), { code: 'offline' }); await wait(1200); continue; }
     const j = await r.json().catch(() => ({}));
     if (r.ok && j.image) return j;
-    throw Object.assign(new Error(j.message || 'The picture service did not answer. Please try again.'), { code: j.error });
+    // Cloudflare counts its free units over about the last 24 hours, so no exact time is promised here
+    throw Object.assign(new Error(j.error === 'site-full' ? 'The free AI pictures are used up for now. Please try again in a few hours.' : j.message || 'The picture service did not answer. Please try again.'), { code: j.error });
   }
 }
 function finishFree(img, target, sq) {
@@ -363,8 +364,8 @@ async function askForWalls(room, w, h, run) {
   } finally { clearInterval(tick); if (run === S.run) S.busy = null; }
 }
 function markWalls() {                        // the walls, plus and minus whatever was tapped, with soft edges
-  const p = S.paint, m = p.base.slice();
-  for (const t of p.taps) { t.patch ||= patchAt(p.col, t); for (let k = 0; k < m.length; k++) if (t.patch[k]) m[k] = t.add ? 1 : 0; }
+  const p = S.paint, byTap = p.how === 'tap', m = byTap ? wallsFromTaps(p.col, p.taps) : p.base.slice();
+  if (!byTap) for (const t of p.taps) { t.patch ||= patchAt(p.col, t); for (let k = 0; k < m.length; k++) if (t.patch[k]) m[k] = t.add ? 1 : 0; }
   const up = new Uint8Array(p.W * p.H); for (let y = 0; y < p.H; y++) { const v = Math.min(p.h - 1, Math.floor(y * p.h / p.H)) * p.w; for (let x = 0; x < p.W; x++) up[y * p.W + x] = m[v + Math.min(p.w - 1, Math.floor(x * p.w / p.W))]; }
   p.mask = m; p.soft = softEdge(up, p.L, p.W, p.H); p.now = presentColour(p.px, p.soft, p.W * p.H);
 }
@@ -386,7 +387,7 @@ function drawPaint(tabs) {
   const { room, paint: p } = S, on = !!p?.now;
   layout({
     stage: S.busy ? `<div class="busy"><b>${esc(S.busy.t)}</b><div class="rule" style="--w:${S.busy.p}%"></div><span>${esc(S.busy.note)}</span></div>` : '', tools: S.busy ? '' : icons.retake,
-    side: `${tabs}<h2>${on || !p ? 'Pick a wall colour' : 'Tap your wall'}</h2><p>${on || !p ? 'Tap a colour and see it on your wall. Tap the photo to leave something out, or to add a door or ceiling.' : 'Tap each wall in the photo. Tap again on anything that should not be painted.'}</p>
+    side: `${tabs}<h2>${on || !p ? 'Pick a wall colour' : 'Tap your wall'}</h2><p>${on || !p ? 'Tap a colour and see it on your wall. Tap the photo to leave something out, or to add a door or ceiling.' : 'Tap each wall in the photo. If the paint runs onto the ceiling or the floor, tap there once to leave it out.'}</p>
       <div class="paints" role="group" aria-label="Wall colours">${COLOURS.map(([n, h]) => `<button data-hex="${h}" aria-pressed="${S.hex === h}"><i style="background:${h}"></i><span>${n}</span></button>`).join('')}</div>
       <div class="one"><label for="code">Any other colour</label><div class="anyc"><input type="color" id="anyhex" value="${esc(S.hex)}" aria-label="Choose any colour"><input type="text" id="code" maxlength="7" autocapitalize="characters" spellcheck="false" value="${esc(S.hex.toUpperCase())}" aria-label="Colour code"></div></div>
       ${p?.taps.length ? '<button class="link" data-a="untap" style="text-align:left">Undo my last tap</button>' : ''}

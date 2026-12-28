@@ -117,6 +117,17 @@ function lineUp(m, rough, W, H) {
   return o;
 }
 
+// Without the AI: walls from taps alone. Taps to paint and taps to leave out compete, and meet on the strongest edge.
+export function wallsFromTaps(col, taps) {
+  const { W, H, L, A, B } = col, rough = (col.rough ||= roughness(col)), start = new Uint8Array(W * H), at = (p) => [Math.min(W - 1, Math.max(0, Math.round(p.x))), Math.min(H - 1, Math.max(0, Math.round(p.y)))];
+  const add = taps.filter((t) => t.add); if (!add.length) return start;
+  const refs = add.map((t) => { const [cx, cy] = at(t), q = [0, 0, 0]; let c = 0; for (let y = Math.max(0, cy - 3); y <= Math.min(H - 1, cy + 3); y++) for (let x = Math.max(0, cx - 3); x <= Math.min(W - 1, cx + 3); x++) { const k = y * W + x; q[0] += L[k]; q[1] += A[k]; q[2] += B[k]; c++; } return q.map((v) => v / c); });
+  if (add.every((t) => t.y < H * 0.86)) for (const f of [0.2, 0.35, 0.5, 0.65, 0.8]) start[Math.round(H * 0.97) * W + Math.round(W * f)] = 2; // the floor
+  for (const t of taps) { const [x, y] = at(t); start[y * W + x] = t.add ? 1 : 2; }
+  const o = grow(rough, W, H, start, (k, who) => who === 2 || (rough[k] < 7 && refs.some(([l, a, b]) => { const dl = L[k] - l; return dl > -40 && dl < 30 && Math.hypot(A[k] - a, B[k] - b) < 11; })));
+  return straighten(widen(fill(dropSpecks(o.map((v) => (v === 1 ? 1 : 0)), W, H, 0.0015), W, H, 0.0012), W, H, 1), W, H);
+}
+
 // One even area around a tapped point, for adding a door or a ceiling, or for leaving something out.
 export function patchAt(col, p) {
   const { W, H, L, A, B } = col, rough = (col.rough ||= roughness(col)), cx = Math.min(W - 1, Math.max(0, Math.round(p.x))), cy = Math.min(H - 1, Math.max(0, Math.round(p.y)));
