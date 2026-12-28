@@ -54,3 +54,11 @@ test('a pale product with a shadow tail measures its true width at real photo si
     const r = cutPlainBackground(a, w, h, 72); assert.ok(r.plain, 'size ' + z); assert.ok(Math.abs(r.box.w / z - 26) <= 3, `size ${z}: ${r.box.w / z}`);
   }
 });
+test('white bedding on a white background stays, gaps between legs stay open', () => {
+  const Z = 6, w = W * Z, h = H * Z, draw = (f) => { const a = new Uint8ClampedArray(w * h * 4); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const c = f(x / Z, y / Z, x, y), i = (y * w + x) * 4; a[i] = c[0]; a[i + 1] = c[1]; a[i + 2] = c[2]; a[i + 3] = 255; } return a; }, wood = [140, 95, 55], white = [253, 253, 253];
+  const share = (r) => r.kept * w * h / (r.box.w * r.box.h);
+  const bed = cutPlainBackground(draw((x, y, i, j) => (x > 14 && x < 66 && y > 8 && y < 16 ? wood : x > 12 && x < 68 && y > 42 && y < 50 ? wood : x > 13 && x < 67 && y >= 16 && y <= 42 ? (x < 14 || x > 66 ? [225, 225, 226] : [243 - (i + j) % 4, 243 - (i + j) % 4, 244 - (i + j) % 4]) : white)), w, h, 72);
+  assert.ok(share(bed) > 0.8, `bed ${share(bed)}`);
+  const table = cutPlainBackground(draw((x, y) => (x > 12 && x < 68 && ((y > 14 && y < 20) || (y >= 20 && y < 50 && (x < 17 || x > 63))) ? wood : white)), w, h, 72);
+  assert.ok(share(table) < 0.45, `table ${share(table)}`);
+});

@@ -4,7 +4,7 @@ export function cutPlainBackground(px, W, H, strength = 50) {
   const whole = px.slice();
   const first = cut(px, W, H, strength, false);
   const solid = (r) => r.plain && (r.kept * W * H) / (r.box.w * r.box.h) > 0.3;
-  if (solid(first)) return first;
+  if (solid(first)) return (first.kept * W * H) / (first.box.w * first.box.h) < 0.6 && fuller(whole, px, W, H, strength, first, solid) || first;
   // A pale product on a pale background gets eaten by the first way. Try again on a small copy, where faint
   // edges have no gaps, stopping at every edge. Then scale that outline back up.
   for (const size of [300, 220]) {
@@ -12,6 +12,19 @@ export function cutPlainBackground(px, W, H, strength = 50) {
     if (r) return r;
   }
   return { ...first, plain: false };
+}
+
+// White bedding on a white background can vanish and leave only the frame. If the careful way keeps much more,
+// and the extra part has folds and shade in it (not the flat gap between chair legs), use that instead.
+function fuller(whole, px, W, H, strength, first, solid) {
+  for (const size of [300, 220]) {
+    const q = whole.slice(), r = carefulCut(whole, q, W, H, size, Math.min(strength, 45), solid);
+    if (!r || r.kept < first.kept * 1.3 || r.box.w > first.box.w * 1.15 || r.box.h > first.box.h * 1.15) continue;
+    const bg = [0, 1, 2].map((c) => { const v = []; for (let x = 0; x < W; x += 3) v.push(whole[x * 4 + c], whole[((H - 1) * W + x) * 4 + c]); v.sort((m, n) => m - n); return v[v.length >> 1]; });
+    let n = 0, shade = 0; for (let k = 0; k < W * H; k++) { const i = k * 4; if (q[i + 3] > 200 && px[i + 3] < 50) { n++; if (Math.max(Math.abs(whole[i] - bg[0]), Math.abs(whole[i + 1] - bg[1]), Math.abs(whole[i + 2] - bg[2])) > 5) shade++; } }
+    if (n && shade / n > 0.6) { px.set(q); return r; }
+  }
+  return null;
 }
 
 function carefulCut(whole, px, W, H, size, strength, solid) {

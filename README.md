@@ -106,4 +106,4 @@ AI picture tools guess sizes. In our test, a 7 ft sofa described only in words c
 - `public/` is the app people see. `js/geometry.js` does the measuring, `js/verify.js` checks each AI picture.
 - `netlify/functions/` and `lib/` are the server: the key, the limits and the call to Google.
 - `cloudflare/worker.js` is the free AI service.
-- `npm test` runs 52 checks. No key needed.
+- `npm test` runs 53 checks. No key needed.
