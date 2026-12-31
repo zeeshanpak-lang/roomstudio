@@ -51,12 +51,23 @@ Google's price for a 2K picture is about 5 US cents (checked 24 Dec 2026). A pic
 
 The program is `cloudflare/worker.js`. It runs in Cloudflare as **roomstudio-ai**, with two bindings: `AI` (Workers AI) and `LIMITS` (the KV store roomstudio-limits). `netlify.toml` passes `/ai/*` on your site to it.
 
-- Cloudflare gives 10,000 free units a day. One picture uses about 117 (104 for the picture and 13 for the three photos sent), so about **85 pictures a day for the whole site**. A picture that fails the app's own check is made once more and uses twice as much. The units come back at 5 in the morning, Pakistan time.
+- Cloudflare gives 10,000 free units a day. One picture uses about 117 (104 for the picture and 13 for the three photos sent), so about **85 pictures a day for the whole site**. A picture that fails the app's own check is made once more and uses twice as much. Cloudflare's price page says the units come back at 00:00 UTC (5 in the morning in Pakistan). In our test on 28 December it still refused when the last 24 hours were over 10,000, so expect about 85 pictures in any 24 hours.
 - When they are used up, nothing is charged. Customers see a short message and get the simple before and after.
 - One person can make 10 a day (`FREE_A_DAY` in `public/js/app.js`). One internet address can make 40 (`PER_ADDRESS` in the worker), because mobile networks share addresses.
 - The worker only answers your own site. If the site's address changes, change `SITE` in the worker and paste the file into Cloudflare again.
 - The picture is made from one square part of the room, and only the product and its shadow are put back into the customer's photo. Small details of the product can differ from the shop's photo, and the app says so.
 - If `GOOGLE_AI_KEY` is set, Google is used instead.
+
+## Wall colours
+
+- The free AI marks the walls once for each photo. That uses one free picture (about 108 units). The marks are kept with the room on the customer's device.
+- Every colour after that is made on the customer's device: instant, exact and free. The code is `public/js/paint.js`. The ready colours are the list `COLOURS` at its end.
+- If the free AI is used up, the customer taps the walls instead.
+- `public/img/room-walls.png` holds the marks for the example room.
+
+## Several things in one room
+
+"Add something else to this room" carries on from the picture on screen. Each AI item uses one free picture. Painting does not.
 
 ## Netlify's own AI
 
@@ -95,4 +106,4 @@ AI picture tools guess sizes. In our test, a 7 ft sofa described only in words c
 - `public/` is the app people see. `js/geometry.js` does the measuring, `js/verify.js` checks each AI picture.
 - `netlify/functions/` and `lib/` are the server: the key, the limits and the call to Google.
 - `cloudflare/worker.js` is the free AI service.
-- `npm test` runs 41 checks. No key needed.
+- `npm test` runs 53 checks. No key needed.

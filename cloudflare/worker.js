@@ -16,6 +16,9 @@ function prompt({ name, kind, mount }) {
   return `Edit image 0, a real photo of a room. Image 1 shows the same room with a product (${what}) pasted on flat at its correct position and size. Image 2 is the shop photo of that product. Produce image 0 with this exact product ${place}. Copy the design from image 2 exactly: the same number of doors, cushions, handles, legs and other parts, the same shape, colour and material. Do not add parts, logos or text. Keep the same soft, even, flat indoor light as image 0, with no sunbeams and no new light patches. Everything else stays exactly as in image 0. Photorealistic phone photo.`;
 }
 
+// The app only uses this picture to learn which parts are wall. The customer never sees it.
+const WALLS = 'Edit image 0, a real photo of a room. Paint every wall in flat, solid, pure magenta, colour #FF00FF, right up to the edges: the full height of each wall from the floor skirting to the ceiling, and every wall that is visible. Do not paint anything else. The ceiling, ceiling cornice, beams of the ceiling, floor, skirting, doors, door frames, windows, curtains, furniture, pictures, clocks, switchboards, lights, fans and air conditioners stay exactly as in image 0, with their own colours. Same camera, same layout, nothing moved, nothing added, nothing removed.';
+
 export default {
   async fetch(req, env) {
     const path = new URL(req.url).pathname;
@@ -24,7 +27,7 @@ export default {
     if (!SITE.test(req.headers.get('origin') || '')) return say(403, 'origin', 'This request came from another site.');
     if (+(req.headers.get('content-length') || 0) > 2_500_000) return say(413, 'too-big', 'That photo is too large. Please try another one.');
     let f; try { f = await req.formData(); } catch { return say(400, 'bad-input', 'Something was missing. Please go back and try again.'); }
-    const pics = ['room', 'guide', 'product'].map((k) => f.get(k));
+    const walls = f.get('task') === 'walls', pics = (walls ? ['room'] : ['room', 'guide', 'product']).map((k) => f.get(k));
     if (pics.some((p) => !p || typeof p === 'string' || !/^image\/(jpeg|png)$/.test(p.type) || p.size < 500 || p.size > 900_000)) return say(400, 'bad-input', 'Something was missing. Please go back and try again.');
 
     const ip = req.headers.get('x-nf-client-connection-ip') || req.headers.get('cf-connecting-ip') || 'none';
@@ -33,8 +36,9 @@ export default {
     if (used >= PER_ADDRESS) return say(429, 'person-full', 'You have used today\'s free pictures. They come back tomorrow.');
 
     const form = new FormData();
-    form.append('prompt', prompt({ name: f.get('name'), kind: f.get('kind'), mount: f.get('mount') }));
-    form.append('width', '1024'); form.append('height', '1024');
+    const size = (k) => { const v = Math.round((+f.get(k) || 1024) / 16) * 16; return String(walls && v >= 512 && v <= 1536 ? v : 1024); };
+    form.append('prompt', walls ? WALLS : prompt({ name: f.get('name'), kind: f.get('kind'), mount: f.get('mount') }));
+    form.append('width', size('width')); form.append('height', size('height'));
     form.append('seed', String((parseInt(f.get('seed'), 10) || 2) % 1000));
     pics.forEach((p, i) => form.append(`input_image_${i}`, p, `${i}.jpg`));
     const body = new Response(form);

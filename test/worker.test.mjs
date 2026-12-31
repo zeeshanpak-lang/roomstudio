@@ -35,3 +35,9 @@ test('the product name cannot carry extra instructions far', async () => {
   assert.ok(!/[<>{}\n]/.test(p)); assert.ok(p.length < 1200);
 });
 test('a counter problem does not lose the picture', async () => { const e = env(good); e.LIMITS = { get: async () => { throw new Error('kv'); }, put: async () => { throw new Error('kv'); } }; assert.equal((await post(e, form())).status, 200); });
+test('finding the walls needs only the room photo and keeps its shape', async () => {
+  let g; const f = new FormData(); f.append('task', 'walls'); f.append('room', new Blob([new Uint8Array(2000)], { type: 'image/jpeg' }), 'r.jpg'); f.append('width', '1152'); f.append('height', '864');
+  const r = await post(env(async (m, i) => { g = await new Response(i.multipart.body, { headers: { 'content-type': i.multipart.contentType } }).formData(); return { image: 'A' }; }), f);
+  assert.equal(r.status, 200); assert.equal(g.get('width'), '1152'); assert.equal(g.get('height'), '864'); assert.match(g.get('prompt'), /magenta/); assert.equal(g.get('input_image_1'), null);
+});
+test('a huge size cannot be asked for', async () => { let g; const f = form(); f.append('task', 'walls'); f.append('width', '9000'); f.append('height', '9000'); await post(env(async (m, i) => { g = await new Response(i.multipart.body, { headers: { 'content-type': i.multipart.contentType } }).formData(); return { image: 'A' }; }), f); assert.equal(g.get('width'), '1024'); });
