@@ -1,98 +1,101 @@
 # Room Studio
 
-See a product in your own room, at its real size, before you buy it. Or see something you own in a different place.
+**See furniture in a photo of your own room, at its real size, before you buy it.**
 
-## How the live site works today
+Take a photo of your room, add a photo of the sofa, bed, TV or AC you like, and see it standing there. It works on a phone, with nothing to install and no sign-up.
 
-Adding a product uses Cloudflare's **free** AI. No Google key, no card, no cost. See *Free AI pictures* below. Moving something you own uses a simple before and after without AI, because the free AI is not good enough at moving things.
+**[Try it live](https://roomstudio-hylw.netlify.app)**
 
-The steps below are only for the paid Google version, which gives the best pictures and can also move things.
+![Three phone screens: marking a door that is 7 ft high, choosing a place for a 7 ft sofa, and the finished picture](docs/images/app.jpg)
 
-## Put it online with Google's AI (about 15 minutes)
+## Why this project exists
 
-You need a GitHub account, a Netlify account and a Google AI key.
+Buying a sofa online means guessing. Will it fit? Will it block the window? Will it suit the room?
 
-1. **Get the Google key.** Open https://aistudio.google.com/apikey, create a key, and turn on billing for its project. The picture model has no free version, and on a billed project Google does not use customers' photos to improve its products. Set a budget alert in Google Cloud Billing.
-2. **Put this folder on GitHub.** Create a new **private** repository and upload everything in this folder except `node_modules` and `.env`.
-3. **Connect Netlify.** Choose *Add new project > Import an existing project > GitHub*, pick the repository and press *Deploy*. The settings are already in `netlify.toml`.
-4. **Add the key.** In Netlify open *Project configuration > Environment variables*, add `GOOGLE_AI_KEY` with your key, then *Deploys > Trigger deploy*. Never put the key in any file you upload.
-5. Open your Netlify link on your phone, take a photo, and press **Make it look real**.
+AI picture tools can already put a sofa in a room, but they guess its size. In my test, a 7 ft sofa described only in words came out about 11% too small. That is enough to make someone buy the wrong one.
 
-If you skip steps 1 and 4 the app uses the free AI. If that is not set up either, customers get a free before and after: a neat cut-out at close to its real size, and a simple clean-up of the old spot when something is moved.
+Room Studio measures first and uses AI second. You mark one thing whose height you know, such as a door. The app works out the scale of the whole floor from that, and the AI has to fill a box of the right size.
 
-For your own use, add `?hand` to the address to see the steps for making the realistic picture by hand in the Gemini app.
+## What it does
 
-## Run it on your own computer
+- **Real size.** You type the width from the shop. The product gets bigger as it comes closer to you, as in real life.
+- **Your room stays yours.** Only the product and its shadow are added. The rest is still your own photo.
+- **Move what you own.** See an inverter or a TV in another spot with a simple before and after.
+- **Links for shops.** A shop can share a link that opens with its own product ready, and get a WhatsApp message from an interested customer.
+- **Private.** There is no account, and photos are kept on your device. A photo is sent to the AI only when you ask for a picture.
 
-Install Node.js 22 or newer, open a terminal in this folder, then:
+## Current status
+
+The site is live and free to use. It is an early version.
+
+These features are built and being tested on the [`paint-and-more`](../../tree/paint-and-more) branch. They are **not on the live site yet**:
+
+- **Wall colours.** The AI finds the walls once. After that every colour is instant, and your own light and shadows stay.
+- **A whole room, step by step.** Paint the walls, then add the bed, then the wall picture.
+
+![Before and after: three rooms with new wall colours](docs/images/wall-colours.jpg)
+
+![A bed in a repainted small room, a dining table in a large room, and a framed picture on a pink wall](docs/images/bed-dining-picture.jpg)
+
+*The rooms and products in these two pictures were made with AI for testing. Room Studio added the paint and the furniture.*
+
+**Known limits**
+
+- AI pictures are close, not exact. Small details of a product can differ from the shop's photo, and the app tells people so. Always measure with a tape before buying.
+- The free AI can make about 85 pictures a day for the whole site. After that, people get a simpler before and after.
+- It has not been tested much yet with real homes and real shop photos.
+
+## How it works
+
+```mermaid
+flowchart LR
+  A[Room photo] --> B[Mark a door<br/>of known height]
+  B --> C[Work out the scale<br/>of the floor]
+  D[Product photo<br/>and its width] --> E[Cut out the product]
+  C --> F[Box of the<br/>right size]
+  E --> F
+  F --> G[AI draws the product<br/>inside the box]
+  G --> H[Keep only the product<br/>and its shadow]
+  H --> I[Your photo<br/>with the product in it]
+```
+
+Everything except the AI step runs in the browser: measuring, cutting out the product, checking the AI's picture and putting it back into the photo.
+
+| Part | Built with |
+|---|---|
+| App | Plain JavaScript, HTML and CSS, with no framework and no build step |
+| Free AI pictures | FLUX.2 klein 4B on Cloudflare Workers AI |
+| Optional paid AI | Google Nano Banana 3 |
+| Hosting | Netlify |
+
+## Run it on your computer
+
+You need Node.js 22 or newer.
 
 ```
 npm install
 npm start
 ```
 
-Open http://localhost:5180 and leave the terminal open. To switch on AI pictures, copy `.env.example` to `.env` and paste your key after `GOOGLE_AI_KEY=`.
+Open http://localhost:5180. The AI pictures are off when you run it this way, but the simple before and after works. Run the tests with `npm test`.
 
-## What it costs
+The [setup guide](docs/setup.md) covers putting it online, switching on the AI, costs, limits, privacy and adding a shop's products.
 
-Google's price for a 2K picture is about 5 US cents (checked 24 Dec 2026). A picture that fails the app's own check is made once more, so a bad one can cost you two. These settings cap the spending. Change them in Netlify, then redeploy:
+## Roadmap
 
-| Name | Starts at | What it does |
-|---|---|---|
-| `FREE_PER_DAY` | 5 | Pictures one person can make in a day |
-| `IP_PER_DAY` | 40 | Pictures from one internet address (mobile networks share addresses) |
-| `MAX_PER_DAY` | 60 | Pictures for the whole site in a day, about 3 US dollars. **Your daily spending ceiling.** |
-| `MAX_PER_MONTH` | 1500 | Pictures for the whole site in a month |
-| `IMAGE_SIZE` | 2K | `1K` costs about 3.4 cents and looks softer |
-| `IMAGE_MODEL` | gemini-nano-banana-3 | The picture model |
-| `LOOK_MODEL` | gemini-3.5-flash-lite | Finds the door and suggests places (a fraction of a cent) |
+- Put wall colours and step by step rooms on the live site
+- Test with many real homes and real shop photos
+- Carpets, curtains and wallpaper
+- Work with the first furniture shops
 
-## Free AI pictures (Cloudflare)
+Found a problem, or want to try it with your shop? [Open an issue](../../issues).
 
-The program is `cloudflare/worker.js`. It runs in Cloudflare as **roomstudio-ai**, with two bindings: `AI` (Workers AI) and `LIMITS` (the KV store roomstudio-limits). `netlify.toml` passes `/ai/*` on your site to it.
+## License
 
-- Cloudflare gives 10,000 free units a day. One picture uses about 117 (104 for the picture and 13 for the three photos sent), so about **85 pictures a day for the whole site**. A picture that fails the app's own check is made once more and uses twice as much. The units come back at 5 in the morning, Pakistan time.
-- When they are used up, nothing is charged. Customers see a short message and get the simple before and after.
-- One person can make 10 a day (`FREE_A_DAY` in `public/js/app.js`). One internet address can make 40 (`PER_ADDRESS` in the worker), because mobile networks share addresses.
-- The worker only answers your own site. If the site's address changes, change `SITE` in the worker and paste the file into Cloudflare again.
-- The picture is made from one square part of the room, and only the product and its shadow are put back into the customer's photo. Small details of the product can differ from the shop's photo, and the app says so.
-- If `GOOGLE_AI_KEY` is set, Google is used instead.
+© 2026 Zeeshan Ahmed. All rights reserved. You are welcome to read the code and learn from it. Please ask before you copy it or use it in a product.
 
-## Netlify's own AI
+## Made by
 
-Netlify has its own AI service that includes the same picture model. To use it, set `USE_NETLIFY_AI` to `yes` in Netlify's environment variables and redeploy. No Google key is needed.
+**Zeeshan Ahmed**, AI Creative Designer · [Portfolio](https://zeeshan-creative-portfolio.netlify.app)
 
-It uses your Netlify credits: about 9 for each 2K picture. The free plan has 300 credits a month, a production deploy uses 15, and **when they run out Netlify pauses every site on your account until the next month**. So in this mode the limits start low: 3 per person a day, 5 a day and 10 a month for the whole site.
-
-Paid AI stays off unless you set `GOOGLE_AI_KEY` or `USE_NETLIFY_AI`.
-
-## Add a shop's products
-
-Put the product photo in `public/img` and add an entry to `public/products.json`:
-
-```json
-{ "slug": "royal-sofa", "name": "Royal 3-seater sofa", "kind": "sofa", "mount": "floor", "widthIn": 84, "heightIn": 36, "image": "img/royal-sofa.jpg", "shop": "Shop name", "price": "Rs 95,000", "whatsapp": "923001234567" }
-```
-
-The shop's link is then `https://your-site.netlify.app/?p=royal-sofa`. They can send it on WhatsApp or print it as a QR code. With a `whatsapp` number filled in, the finished picture shows an "Ask the shop on WhatsApp" button. Everything in this file is public.
-
-`kind` is one of: sofa, tv, ac, fridge, bed, table, inverter, dispenser, other. `mount` is `floor` or `wall`.
-
-## How it gets the size right
-
-AI picture tools guess sizes. In our test, a 7 ft sofa described only in words came out about 11% too small. So the customer marks a door, the app works out the scale for every spot on the floor, and it draws a measured box that the AI has to fill. The AI never decides whether something fits. That is simple arithmetic from tape-measure numbers the customer types.
-
-## Privacy
-
-- Photos stay in the customer's browser. When someone asks for a picture, part of the room photo and the product photo pass through our server to Cloudflare's AI (or Google's, if you use a key). We do not save or log them.
-- With the free AI, a scrambled form of the internet address is kept for two days to count pictures.
-- With a Google key, requests ask Google not to store the conversation (`store: false`). Google still keeps short-term safety logs.
-- Location data inside photos is removed before anything is sent.
-- Google's terms do not allow this API in apps aimed at people under 18.
-
-## Files
-
-- `public/` is the app people see. `js/geometry.js` does the measuring, `js/verify.js` checks each AI picture.
-- `netlify/functions/` and `lib/` are the server: the key, the limits and the call to Google.
-- `cloudflare/worker.js` is the free AI service.
-- `npm test` runs 41 checks. No key needed.
+Built with the help of Claude Code.
